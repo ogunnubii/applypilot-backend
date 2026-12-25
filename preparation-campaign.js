@@ -9,6 +9,7 @@ import {excludesFrench,frenchApplication} from './language-policy.js';
 import {supported,sameApplication} from './local-policy.js';
 import {metadataFor} from './job-intelligence.js';
 import {researchConsentWithdrawn} from './research-consent.js';
+import {campaignLedgerProblem} from './campaign-ledger.js';
 import {salaryTarget} from './support-career.js';
 
 const terminal=new Set(['submitted','interview','rejected','offer','archived','duplicate']);
@@ -34,6 +35,7 @@ export function rotateTitles(rows,roles,history=[]){
 }
 function attempted(db,job){return !!job.local_attempt_at||!!job.confirmation||['verifying','uncertain','submitted'].includes(job.local_phase)||['Submission in progress','Unconfirmed submission'].includes(job.challenge)||!!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type IN ('submission_started','automatic_submission','manual_submission','applicant_reported_submission','submitted','manual_confirmation') LIMIT 1").get(job.id)||!!db.prepare('SELECT 1 FROM autonomous_attempts WHERE job_id=?').get(job.id);}
 export function preparationCandidateProblem(db,job,{fresh=true}={}){
+ const imported=campaignLedgerProblem(db,job);if(imported)return imported;
  const p=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(job.applicant_id,job.user_id),scope=currentSearchScope(db,job),meta=metadataFor(job);
  if(!p?.consent||!p.email||!p.resume_path)return 'Your saved profile, consent and resume are required.';
  if(!scope)return 'An enabled structured search is required.';

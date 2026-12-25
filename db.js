@@ -5,6 +5,7 @@ import {installRepeatGuard,sameApplication} from './application-dedup.js';
 import {companyKey,historyKey,installHistory} from './application-history.js';
 import {canonicalJobURL} from './form-policy.js';
 import {installPreparationHandoff,registerPreparationHandoffFunctions} from './preparation-handoff.js';
+import {installCampaignLedger,registerCampaignLedgerFunctions} from './campaign-ledger.js';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TE
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status,created_at);CREATE INDEX IF NOT EXISTS events_job ON events(job_id,id);`);
 // SQLite triggers persist across restarts and can fire during startup
 // migrations, so restore their connection-local functions before any updates.
+registerCampaignLedgerFunctions(db);
 registerCompanyApplicationPolicyFunctions(db);
 registerPreparationHandoffFunctions(db);
 db.function('application_employer_key',{deterministic:true},(company,url)=>employerKey({company,url}));
@@ -71,6 +73,7 @@ if(!db.prepare('PRAGMA table_info(applicants)').all().some(c=>c.name==='executio
 if(!db.prepare('PRAGMA table_info(applicants)').all().some(c=>c.name==='google_research_consent'))db.exec('ALTER TABLE applicants ADD COLUMN google_research_consent INTEGER NOT NULL DEFAULT 0');
 
 installHistory(db);
+installCampaignLedger(db);
 
 for(const [table,name,type] of [['jobs','job_metadata_json',"TEXT NOT NULL DEFAULT '{}'"],['jobs','match_score','INTEGER NOT NULL DEFAULT 0'],['jobs','metadata_attempt_at','TEXT'],['searches','source_cursor','INTEGER NOT NULL DEFAULT 0']]){
  if(!db.prepare('PRAGMA table_info('+table+')').all().some(c=>c.name===name))db.exec('ALTER TABLE '+table+' ADD COLUMN '+name+' '+type);
@@ -94,6 +97,8 @@ installBatches(db);
 
 if(!db.prepare('PRAGMA table_info(searches)').all().some(c=>c.name==='scope_json'))db.exec('ALTER TABLE searches ADD COLUMN scope_json TEXT');
 
+if(!db.prepare('PRAGMA table_info(searches)').all().some(c=>c.name==='discovery_only'))db.exec('ALTER TABLE searches ADD COLUMN discovery_only INTEGER NOT NULL DEFAULT 0');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS one_discovery_preset ON searches(user_id,applicant_id) WHERE discovery_only=1');
 import {installPreparationCampaign} from './preparation-campaign.js';
 installPreparationCampaign(db);
 import {installAutomaticCampaign} from './automatic-campaign.js';

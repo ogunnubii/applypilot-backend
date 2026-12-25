@@ -1,3 +1,5 @@
+import {installEmployerEmail,processApprovedEmployerEmail} from './employer-email.js';
+import {gmailApplicationTransport} from './gmail-application-transport.js';
 import {hostedFormState} from './hosted-form-state.js';
 import {syncHostedReceipt} from './receipt-sync.js';
 import {automaticCampaign,automaticMember,populateAutomaticCampaign} from './automatic-campaign.js';
@@ -26,6 +28,11 @@ import {approvedHostedCheckbox,approvedHostedRadioIndex,hostedFieldAnswer,hosted
 import {chromium} from 'playwright';import {db,event,now} from './db.js';
 import {runDueSearches} from './discovery.js';
 import {prioritizeApplications} from './application-diversity.js';
+// Windows can terminate the launcher without delivering SIGTERM to its child.
+if(process.env.APPLYPILOT_MANAGED_WORKER==='true'){
+ if(!process.connected)process.exit(0);
+ process.once('disconnect',()=>process.exit(0));
+}
 installLibrary(db);
 installDrafts(db);
 installCoverLetters(db);
@@ -405,6 +412,19 @@ async function main(){recoverWorkerJobs();let browser=await chromium.launch({hea
    event(job.id,'resumed','Applicant returned the same browser to the worker');resumeQueue.push({job:current,session});
   }
  });
+ // Employer email is disabled until a specific local mailbox owner is configured.
+ if (process.env.APPLYPILOT_GMAIL_OWNER_ID) {
+  installEmployerEmail(db);
+  let emailBusy=false;
+  const emailTick=async()=>{
+   if(emailBusy)return;
+   emailBusy=true;
+   try{await processApprovedEmployerEmail(db,gmailApplicationTransport());}
+   catch(error){console.error('Employer email worker:',error.message);}
+   finally{emailBusy=false;}
+  };
+  setInterval(emailTick,30000);void emailTick();
+ }
  let receiptBusy=false;const receiptTick=async()=>{if(receiptBusy)return;receiptBusy=true;try{await handoffs.observeReceipts()}finally{receiptBusy=false;}};
  setInterval(()=>receiptTick().catch(()=>{}),5000);
  serveHandoffs(handoffs,8081,token=>readToken(token,db));const heartbeat=()=>db.prepare('INSERT INTO worker_status VALUES(1,?) ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat').run(now());heartbeat();setInterval(heartbeat,10000);let discoveryBusy=false;async function discoveryTick(){if(discoveryBusy)return;discoveryBusy=true;try{await runDueSearches()}catch(e){console.error('Discovery:',e)}finally{discoveryBusy=false}}setInterval(discoveryTick,60000);discoveryTick();process.on('SIGTERM',async()=>{await browser.close();process.exit(0)});for(;;){await handoffs.expire();await releaseSkippedHandoffs(handoffs,job=>{

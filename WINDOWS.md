@@ -2,6 +2,12 @@
 
 ApplyPilot runs on your own computer (`http://localhost:8080` by default, reachable only from this PC) and applies through your own signed-in Chrome or Edge with the ApplyPilot helper extension. No AI service is called per application: answers come from your saved profile facts and saved answers, and anything unknown stops that job as a blocker while other eligible jobs continue.
 
+## Continuous applications on this PC
+
+Extract your private Windows kit and run `Start-ApplyPilot.cmd`. It installs the pinned program, imports the resume and tracker from its `owner-import` folder, and starts the headless application worker on this computer. The first start installs the browser dependencies. The PC must be awake and online for applications to continue.
+
+If you already have the program files and a private `owner-import` folder, run `Start-ApplyPilot-Continuous.cmd -EnableStartup`. To use another import directory, add `-OwnerImport "C:\path to\owner-import"`. A new local account receives a generated password in `data/owner-login.txt`. Existing account passwords stay valid. Open the local dashboard and select **Stop automatic applications** to pause the campaign. Windows sign-in restarts the service and respects a campaign you stopped. Run `Start-ApplyPilot-Continuous.cmd -DisableStartup` to remove automatic sign-in startup.
+
 ## 1. One-time setup
 
 1. Install **Node.js 24 or newer** from https://nodejs.org (LTS installer, defaults are fine).

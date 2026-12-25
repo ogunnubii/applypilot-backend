@@ -2,6 +2,19 @@
 
 **Windows PC:** see [WINDOWS.md](WINDOWS.md). Double-click `ApplyPilot.cmd`, load the `extension` folder, and use the dashboard Start/Stop switch.
 
+## Continuous applications
+
+Open **Settings → Automatic applications**. Choose your saved applicant profile, resume and execution mode. Under **Import application history**, select your private tracker CSV and the group whose progress you want to carry forward. Imported evidence and handoffs stay in the application database.
+
+1. Use **Start worldwide job discovery** to scan the supported sources with your saved roles and geographic eligibility. **Preview eligible jobs** shows the next matches and why other saved openings were skipped.
+2. Select **Run until I stop it** and start automatic applications. The worker continues through fresh batches and checks for new openings as they arrive. The progress bar shows the next milestone. For a fixed campaign, clear the checkbox and enter a total that includes the imported history.
+3. **Finish on your computer** lists openings that need a required answer, a verification step or a receipt check. The job link reopens the posting. A live takeover or a saved employer draft can preserve form entries when the employer supports it.
+4. Use **Stop automatic applications** to pause new attempts. ApplyPilot can still record a confirmation for a submission already sent. A missing receipt holds that opening against a repeat.
+
+Portal receipts and applications sent by email have separate counts. An uncertain click or a bounced email adds zero to the completed total. Qualified jobs are ordered using saved workplace and contract preferences, strength of fit, and comparable published CAD pay. The search covers supported employer boards and imported openings. Employers that require an account, human verification, or an unsaved answer may need your input.
+
+The worker, tracker, ranking, and saved-answer flow run without a ChatGPT subscription or model key. Optional AI features have separate provider settings. Hosted runs need the service and its persistent data volume online. Browser-mode runs need the connected Chrome or Edge profile and ApplyPilot helper online. See [employer email setup](docs/employer-email.md) for verified email application instructions.
+
 ## LinkedIn Easy Apply, Indeed Apply and direct employer sites (helper 0.7.0)
 
 ApplyPilot can apply to LinkedIn Easy Apply and Indeed Apply jobs in the applicant's

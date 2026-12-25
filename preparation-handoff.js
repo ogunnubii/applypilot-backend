@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isIP} from 'node:net';
 import {companyKey} from './application-history.js';
 import {applicationRoleKey} from './application-dedup.js';
+import {campaignLedgerProblem} from './campaign-ledger.js';
 import {employerQuotas} from './employer-limits.js';
 
 export const HANDOFF_SOURCE='ogunnubii/applypilot-backend';
@@ -78,9 +79,11 @@ export function installPreparationHandoff(db){
 }
 function hasTable(db,name){return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);}
 export function externalPreparationProblem(db,job){
- if(!hasTable(db,'preparation_handoff_reservations'))return '';
+ if(!hasTable(db,'preparation_handoff_reservations')&&!hasTable(db,'campaign_ledger_entries'))return '';
  const uid=job.user_id||(job.applicant_id&&hasTable(db,'applicants')?db.prepare('SELECT user_id FROM applicants WHERE id=?').get(job.applicant_id)?.user_id:null);
  if(!uid)return 'Application account could not be verified for the shared protection check.';
+ const imported=campaignLedgerProblem(db,{...job,user_id:uid});if(imported)return imported;
+ if(!hasTable(db,'preparation_handoff_reservations'))return '';
  return db.prepare('SELECT 1 FROM preparation_handoff_reservations WHERE user_id=? AND preparation_identity_match(identity_json,?,?,?) LIMIT 1').get(uid,job.company||'',job.title||'',job.url||'')?'Application reserved by ApplyPilot 2. Protected from duplicate preparation.':'';
 }
 function projection(db,uid,at){
@@ -97,6 +100,12 @@ function projection(db,uid,at){
  // Old deleted attempts predate the journal. Their requisition URL remains authoritative.
  for(const row of db.prepare('SELECT * FROM company_application_activity WHERE user_id=? AND job_id NOT IN (SELECT job_id FROM preparation_handoff_protections WHERE user_id=?) ORDER BY job_id').all(uid,uid))add('activity:'+row.job_id,row.started_at?'uncertain':'reserved',{employer:row.company,title:'Unknown historical role',url:row.normalized_url,location:'Unknown'});
  for(const row of db.prepare('SELECT id,company,title FROM external_application_history WHERE user_id=? ORDER BY id').all(uid))add('history:'+row.id,'uncertain',{employer:row.company,title:row.title,url:null,location:'Unknown'});
+ // Forward only job identities to the existing owner-scoped preparation guard.
+ // Evidence, messages, notes and candidate answers stay in the importing account.
+ if(hasTable(db,'campaign_ledger_entries'))for(const row of db.prepare('SELECT id,employer,role,posting_url FROM campaign_ledger_entries WHERE user_id=? ORDER BY id').all(uid)){
+  let url=null;try{const candidate=handoffURL(row.posting_url);if(atsIdentity(candidate))url=candidate;}catch{}
+  add('tracker:'+row.id,'reserved',{employer:row.employer,title:row.role||'Unknown historical role',url,location:'Unknown'});
+ }
  for(const row of db.prepare('SELECT reservation_id,identity_json FROM preparation_handoff_reservations WHERE user_id=? ORDER BY reservation_id').all(uid))records.push({record_id:'reservation:'+row.reservation_id,status:'reserved',identity:JSON.parse(row.identity_json)});
  const holds=employerQuotas(db,uid,at).filter(row=>row.hold_until===null||row.hold_until>at).map(row=>({employer:text(row.company,200),reason_code:row.kind==='security'?'excluded':'application_limit',aliases:[...new Set([companyKey(row.company),row.employer_key.split(':').slice(1).join(':')].filter(Boolean))].sort()}));
  const employer_holds=[...new Map(holds.map(row=>[JSON.stringify(row),row])).values()].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -131,7 +140,8 @@ export function reservePreparation(db,uid,input,{at=new Date().toISOString()}={}
   const names=[identity.employer,...identity.employer_aliases].map(companyKey);
   const hold=data.employer_holds.find(row=>[row.employer,...row.aliases].map(companyKey).some(n=>names.includes(n)));
   const base={schema_version:2,source_project:HANDOFF_SOURCE,request_id:input.request_id,identity,revision:snapshot.revision,checked_at:at,submission_allowed:false};
-  if(record||hold)return {...base,decision:'blocked',reason_code:hold?'employer_hold':'protected_application',reservation_id:previous?.reservation_id||null};
+  const imported=campaignLedgerProblem(db,{user_id:uid,company:identity.employer,title:identity.title,url:identity.url});
+  if(record||hold||imported)return {...base,decision:'blocked',reason_code:hold?'employer_hold':'protected_application',reservation_id:previous?.reservation_id||null};
   const reservation_id=previous?.reservation_id||randomUUID();
   if(!previous)db.prepare('INSERT INTO preparation_handoff_reservations VALUES(?,?,?,?,?)').run(uid,input.request_id,reservation_id,JSON.stringify(identity),at);
   return {...base,decision:previous?'rechecked':'reserved',reservation_id};

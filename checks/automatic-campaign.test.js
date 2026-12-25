@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {Worker} from 'node:worker_threads';
+import {installCampaignLedger,importCampaignLedger} from '../campaign-ledger.js';
+import {reserveCampaignEmailSlot,recheckImportedCampaignLimit} from '../automatic-campaign.js';
 import {employerHold} from '../employer-limits.js';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -8,7 +11,7 @@ import {join} from 'node:path';
 import {installBatches} from '../application-batches.js';
 import {installSingleApplication,focusAllowsSubmit,reserveAutonomousAttempt,savedSearchClaimProblem} from '../single-application.js';
 import {installPreparationCampaign} from '../preparation-campaign.js';
-import {installAutomaticCampaign,automaticCampaign,startManualBatch,startAutomaticCampaign,stopAutomaticCampaign,populateAutomaticCampaign,automaticSnapshot,automaticMember,recoverAutomaticPreparation,transientPreparationFailure} from '../automatic-campaign.js';
+import {installAutomaticCampaign,automaticCampaign,startManualBatch,startAutomaticCampaign,stopAutomaticCampaign,populateAutomaticCampaign,automaticSnapshot,automaticMember,recoverAutomaticPreparation,transientPreparationFailure,previewAutomaticCampaign} from '../automatic-campaign.js';
 import {prioritizeApplications} from '../application-diversity.js';
 import {normalizeSearchScope,scopeIntent} from '../search-scope.js';
 import {jobIntelligence} from '../job-intelligence.js';
@@ -267,4 +270,208 @@ test('manual batch advances once, preserves prior uncertainty and cannot reserve
  f.db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);assert.throws(()=>reserveAutonomousAttempt(f.db,id,'u','hosted-worker'));
  f.db.exec("UPDATE jobs SET status='needs_review',challenge='Ready to submit',handoff_available=1 WHERE id LIKE 'fresh%'");c=populateAutomaticCampaign(f.db,'u');assert.equal(c.current_batch,2);assert.equal(c.ready,20);assert.equal(c.totals.confirmed,0);assert.equal(c.totals.unresolved,1);
  stopAutomaticCampaign(f.db,'u');assert.throws(()=>f.start(),/existing batch mode/);c=f.start({mode:'prepare_only',auto_submit:false});assert.equal(c.current_batch,2);assert.equal(c.mode,'prepare_only');f.db.close();
+});
+
+
+test('preview is read-only, identifies supported routes and removes duplicate fresh postings',()=>{
+ const f=fixture();f.add('unique');f.add('copy1',roles[1],'Same Employer');f.add('copy2',roles[1],'Same Employer');f.add('stale');
+ f.db.exec(`UPDATE jobs SET job_metadata_json=json_set(job_metadata_json,'$.checkedAt','2000') WHERE id='stale'`);
+ const before=f.db.prepare('SELECT * FROM jobs ORDER BY id').all();
+ const p=previewAutomaticCampaign(f.db,'u','p');assert.equal(p.fresh_eligible,2);assert.equal(p.skipped,2);
+ assert(p.next.every(j=>j.route==='jobs.lever.co'));assert(p.reasons.some(r=>r.reason.includes('Duplicate')));
+ assert.deepEqual(f.db.prepare('SELECT * FROM jobs ORDER BY id').all(),before);
+ assert.equal(automaticCampaign(f.db,'u'),undefined);assert.equal(f.start().selected,2);f.db.close();
+});
+test('a durable unverified attempt consumes a slot, stops the campaign, and is never counted as a confirmed application',()=>{
+ const f=fixture();for(const id of ['one','two','three'])f.add(id);
+ assert.throws(()=>f.start({submission_limit:0}),/positive whole/);
+ let c=f.start({submission_limit:1});assert.equal(c.submission_limit,1);assert.equal(c.submission_slots,0);
+ assert.throws(()=>f.start({submission_limit:2}),/Stop/);
+ f.db.exec("UPDATE jobs SET status='running' WHERE id='one'");
+ reserveAutonomousAttempt(f.db,'one','u','hosted-worker');
+ f.db.exec("UPDATE jobs SET status='needs_review' WHERE id='one'; UPDATE jobs SET status='running' WHERE id='two'");
+ assert.throws(()=>reserveAutonomousAttempt(f.db,'two','u','hosted-worker'),/not enabled/);
+ f.db.exec("UPDATE jobs SET status='queued' WHERE id='two'");
+ c=populateAutomaticCampaign(f.db,'u');assert.equal(c.enabled,false);assert.equal(c.limit_reached,true);assert.equal(c.submission_slots,1);assert.equal(c.totals.confirmed,0);
+ assert.throws(()=>f.start({submission_limit:1}),/above/);
+ f.db.exec("DELETE FROM events WHERE job_id='one'; DELETE FROM autonomous_attempts WHERE job_id='one'; DELETE FROM jobs WHERE id='one'");
+ assert.equal(automaticSnapshot(f.db,'u').submission_slots,1);assert.equal(f.start({submission_limit:2}).enabled,true);
+ f.db.close();
+});
+
+function tracker(count,lane='Search'){
+ const rows=['record_type,lane,employer,role,requisition,posting_url,status,submitted_at,confirmation_evidence'];
+ for(let i=0;i<count;i++)rows.push(['Application',lane,'Employer '+i,'Engineer',String(1000+i),'https://boards.greenhouse.io/employer'+i+'/jobs/'+(1000+i),
+  i%2?'Application sent by email; awaiting employer acknowledgment':'Employer portal confirmed application submitted','2026-01-03',i%2?'Sent email with resume':'Employer confirmed submission'].join(','));
+ return rows.join('\n');
+}
+function setupLedger(f){
+ f.db.exec("CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u')");
+ installCampaignLedger(f.db);
+}
+function completeFixtureJob(f,id){
+ f.db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
+ reserveAutonomousAttempt(f.db,id,'u','hosted-worker');
+ f.db.prepare("UPDATE jobs SET status='submitted',confirmation='Thank you for applying' WHERE id=?").run(id);
+ f.db.prepare("INSERT INTO events VALUES(?,?,'submitted','Employer receipt')").run(id,new Date().toISOString());
+}
+
+test('continuous opt-in crosses the prior 25 and keeps working through restarts and new batches until explicit Stop',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'applypilot-continuous-')),path=join(dir,'test.sqlite');
+ let f=fixture(path);
+ try{
+  setupLedger(f);importCampaignLedger(f.db,'u',{csv:tracker(25),lane:'Search'});
+  for(let i=0;i<30;i++)f.add('new'+i);
+  assert.throws(()=>f.start({submission_limit:25}),/above/);
+  let campaign=f.start({submission_limit:null});
+  assert.equal(campaign.submission_limit,null);assert.equal(campaign.continuous,true);
+  assert.equal(campaign.ledger_lane,'Search');assert.equal(campaign.totals.completed,25);
+  for(let i=0;i<27;i++){
+   const next=campaign.members.find(m=>m.outcome==='pending');assert(next);
+   completeFixtureJob(f,next.job_id);
+   if(i===19){f.db.close();f.db=new DatabaseSync(path);installCampaignLedger(f.db);installAutomaticCampaign(f.db);}
+   campaign=populateAutomaticCampaign(f.db,'u');
+  }
+  assert.equal(campaign.enabled,true);assert.equal(campaign.limit_reached,false);assert.equal(campaign.current_batch,2);
+  assert.equal(campaign.submission_slots,52);assert.equal(campaign.totals.completed,52);
+  assert.equal(campaign.totals.portal_confirmed,40);assert.equal(campaign.totals.email_sent,12);
+  const next=campaign.members.find(m=>m.outcome==='pending').job_id;
+  stopAutomaticCampaign(f.db,'u');f.db.close();f.db=new DatabaseSync(path);installCampaignLedger(f.db);
+  assert.equal(populateAutomaticCampaign(f.db,'u').enabled,false);
+  f.db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(next);
+  assert.throws(()=>reserveAutonomousAttempt(f.db,next,'u','hosted-worker'),/not enabled/);
+ }finally{f.db.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('one local browser reservation survives restart, permits a later receipt, and rolls back with its intent on error',()=>{
+ const f=fixture();f.add('chrome');f.add('other');
+ f.db.exec("UPDATE applicants SET execution_mode='local'");
+ assert.equal(f.start({submission_limit:1}).executor,'browser');
+ f.db.exec("UPDATE jobs SET status='local_browser',local_owner='chrome-device' WHERE id='chrome'");
+ assert.equal(populateAutomaticCampaign(f.db,'u').members.find(m=>m.job_id==='chrome').outcome,'pending');
+ assert.throws(()=>reserveAutonomousAttempt(f.db,'chrome','u','another-device'),/another browser/);
+ f.db.exec("CREATE TRIGGER fail_intent BEFORE INSERT ON autonomous_attempts BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END");
+ assert.throws(()=>reserveAutonomousAttempt(f.db,'chrome','u','chrome-device'),/storage failure/);
+ assert.equal(automaticSnapshot(f.db,'u').submission_slots,0);assert.equal(automaticCampaign(f.db,'u').enabled,1);
+ f.db.exec('DROP TRIGGER fail_intent');
+ reserveAutonomousAttempt(f.db,'chrome','u','chrome-device');assert.equal(automaticCampaign(f.db,'u').enabled,0);
+ assert.equal(automaticSnapshot(f.db,'u').handoffs.find(m=>m.job_id==='chrome').outcome,'unresolved');
+ f.db.exec("UPDATE jobs SET status='submitted',confirmation='Thank you for applying' WHERE id='chrome';INSERT INTO events VALUES('chrome','2026','submitted','Received by ATS')");
+ const after=populateAutomaticCampaign(f.db,'u');assert.equal(after.enabled,false);assert.equal(after.totals.confirmed,1);assert.equal(after.submission_slots,1);
+ assert(!after.handoffs.some(m=>m.job_id==='chrome'));assert(after.handoffs.some(m=>m.job_id==='other'));
+ f.db.close();
+});
+
+test('transition from stopped preparation requires the displayed batch and preserves held forms and spent slots',()=>{
+ const f=fixture();f.add('prepared');f.add('old');f.start({mode:'prepare_only',auto_submit:false});
+ f.db.exec("UPDATE jobs SET status='needs_review',challenge='Ready to submit',handoff_available=1 WHERE id='prepared';UPDATE jobs SET status='needs_review',local_attempt_at='2026' WHERE id='old'");
+ populateAutomaticCampaign(f.db,'u');f.add('fresh');
+ assert.throws(()=>f.start({expected_batch:1,submission_limit:2}),/explicitly/);
+ stopAutomaticCampaign(f.db,'u');assert.throws(()=>f.start({expected_batch:3,submission_limit:2}),/explicitly/);
+ let c=f.start({expected_batch:1,submission_limit:2});
+ assert.equal(c.current_batch,2);assert.equal(c.submission_slots,1);
+ assert.deepEqual(c.members.filter(m=>m.batch_number===2).map(m=>m.job_id),['fresh']);
+ assert.throws(()=>f.start({expected_batch:1,submission_limit:2}),/Refresh/);
+ completeFixtureJob(f,'fresh');c=populateAutomaticCampaign(f.db,'u');
+ assert.equal(c.limit_reached,true);assert.equal(c.totals.confirmed,1);
+ assert(c.handoffs.some(m=>m.job_id==='old'));assert(c.handoffs.some(m=>m.job_id==='prepared'));
+ f.db.close();
+});
+
+test('two independent processes competing for the last slot can issue only one durable authorization',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'applypilot-final-slot-')),path=join(dir,'test.sqlite'),f=fixture(path);
+ try{
+  f.add('portal');f.start({submission_limit:1});f.add('email');
+  f.db.exec("UPDATE jobs SET status='running' WHERE id='portal'");
+  const gate=new SharedArrayBuffer(4);
+  const source=`
+   import {parentPort,workerData} from 'node:worker_threads';
+   import {DatabaseSync} from 'node:sqlite';
+   import {reserveCampaignEmailSlot} from ${JSON.stringify(new URL('../automatic-campaign.js',import.meta.url).href)};
+   import {reserveAutonomousAttempt} from ${JSON.stringify(new URL('../single-application.js',import.meta.url).href)};
+   const {id,path,gate}=workerData,db=new DatabaseSync(path);db.exec('PRAGMA busy_timeout=10000');
+   const barrier=new Int32Array(gate);
+   if(Atomics.add(barrier,0,1)===0)Atomics.wait(barrier,0,1,5000);else Atomics.notify(barrier,0);
+   try{
+    if(id==='email'){db.exec('BEGIN IMMEDIATE');reserveCampaignEmailSlot(db,db.prepare('SELECT * FROM jobs WHERE id=?').get(id));db.exec('COMMIT');}
+    else reserveAutonomousAttempt(db,id,'u','hosted-worker');
+    parentPort.postMessage({ok:true});
+   }catch(error){if(db.isTransaction)db.exec('ROLLBACK');parentPort.postMessage({ok:false,reason:error.message});}
+   finally{db.close();}
+  `;
+  const results=await Promise.all(['portal','email'].map(id=>new Promise((resolve,reject)=>{
+   const worker=new Worker(new URL('data:text/javascript,'+encodeURIComponent(source)),{workerData:{id,path,gate}});
+   worker.once('message',resolve);worker.once('error',reject);
+  })));
+  assert.equal(results.filter(r=>r.ok).length,1,JSON.stringify(results));
+  assert.match(results.find(r=>!r.ok).reason,/active automatic campaign|not enabled/);
+  assert.equal(automaticCampaign(f.db,'u').enabled,0);assert.equal(automaticSnapshot(f.db,'u').submission_slots,1);
+ }finally{f.db.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('import rechecks the bound finite budget, deduplicates the native receipt, and preserves Stop on subsequent imports',()=>{
+ const f=fixture();setupLedger(f);const csv=tracker(1);
+ importCampaignLedger(f.db,'u',{csv,lane:'Search'});f.add('local');
+ const initial=f.start({submission_limit:3});assert.equal(initial.totals.confirmed,1);
+ completeFixtureJob(f,'local');
+ const overlap='Application,Search,local,AI Support Engineer,,https://jobs.lever.co/local/role,Employer portal confirmed application submitted,2026-01-03,Employer confirmed submission';
+ const importMore=()=>importCampaignLedger(f.db,'u',{csv:tracker(2)+'\n'+overlap,lane:'Search'},recheckImportedCampaignLimit);
+ importMore();importMore();
+ const final=automaticSnapshot(f.db,'u');assert.equal(final.enabled,false);
+ assert.equal(final.submission_slots,3);assert.equal(final.totals.portal_confirmed,2);assert.equal(final.totals.email_sent,1);assert.equal(final.totals.completed,3);
+ assert.throws(()=>f.start({submission_limit:3}),/above/);
+ importCampaignLedger(f.db,'u',{csv:tracker(1,'Other'),lane:'Other'});
+ assert.throws(()=>f.start({ledger_lane:'Other',submission_limit:30}),/original ledger/);
+ f.db.close();
+});
+
+test('Chrome accepts only pending members of the authorized current browser batch',()=>{
+ const source=readFileSync('extension/background.js','utf8');
+ const start=source.indexOf('function currentBrowserMember('),end=source.indexOf('function eligible(',start);
+ const accepts=new Function(source.slice(start,end)+';return currentBrowserMember;')();
+ const members=[{job_id:'j',batch_number:3,outcome:'pending'},{job_id:'old',batch_number:2,outcome:'pending'},{job_id:'held',batch_number:3,outcome:'blocked'}];
+ const campaign={id:'campaign',enabled:true,executor:'browser',current_batch:3,members};
+ assert.equal(accepts({id:'j'},campaign),true);
+ for(const id of ['old','held','outside'])assert.equal(accepts({id},campaign),false);
+ assert.equal(accepts({id:'j'},{...campaign,enabled:false}),false);
+ assert.equal(accepts({id:'j'},{...campaign,executor:'hosted'}),false);
+ assert.equal(accepts({id:'legacy'},null),true);
+});
+
+test('only an explicit new batch can move idle Chrome work to the PC worker without reclaiming old forms',()=>{
+ const f=fixture();f.add('held');f.db.exec("UPDATE applicants SET execution_mode='local'");
+ f.start({submission_limit:null});stopAutomaticCampaign(f.db,'u');f.add('fresh');
+ f.db.exec("UPDATE applicants SET execution_mode='cloud';UPDATE jobs SET status='local_browser',local_owner='chrome',local_phase='verifying' WHERE id='held'");
+ const options={change_executor:true,expected_batch:1,submission_limit:null};
+ assert.throws(()=>f.start(options),/open or verifying/);
+ f.db.exec("UPDATE jobs SET local_phase='blocked' WHERE id='held'");
+ assert.throws(()=>f.start({expected_batch:1}),/original campaign execution/);
+ const migrated=f.start(options);
+ assert.equal(migrated.executor,'hosted');assert.equal(migrated.current_batch,2);
+ assert.deepEqual(migrated.members.filter(m=>m.batch_number===2).map(m=>m.job_id),['fresh']);
+ assert.equal(f.get('held').local_owner,'chrome');assert.equal(focusAllowsSubmit(f.db,f.get('held')),false);
+ f.db.close();
+});
+
+test('local and imported evidence for the same email count once and a bounce supersedes the older send',()=>{
+ const portal='Employer portal confirmed application submitted',emailed='Application sent by email; awaiting employer acknowledgment';
+ for(const [state,label,confirmed,sent,held] of [
+  ['sent',emailed,1,1,false],['sent','Bounced',1,0,true],['bounced',emailed,1,0,true],
+  ['sent',portal,2,0,false],['uncertain',emailed,1,1,false]
+ ]){
+  const f=fixture();setupLedger(f);
+  importCampaignLedger(f.db,'u',{csv:tracker(1),lane:'Search'});
+  f.add('mail');f.start({submission_limit:null});
+  f.db.exec('CREATE TABLE employer_email_attempts(job_id,user_id,state);BEGIN IMMEDIATE');
+  reserveCampaignEmailSlot(f.db,f.get('mail'));
+  f.db.prepare("INSERT INTO employer_email_attempts VALUES('mail','u',?)").run(state);
+  f.db.exec("UPDATE jobs SET local_attempt_at='2026',status='needs_review' WHERE id='mail';COMMIT");
+  const row=['Application','Search','mail','AI Support Engineer','','https://jobs.lever.co/mail/role',label,'2026-01-03','Observed delivery evidence'].join(',');
+  importCampaignLedger(f.db,'u',{csv:tracker(1)+'\n'+row,lane:'Search'},recheckImportedCampaignLimit);
+  const snapshot=populateAutomaticCampaign(f.db,'u');
+  assert.equal(snapshot.totals.portal_confirmed,confirmed,state+'/'+label);
+  assert.equal(snapshot.totals.email_sent,sent,state+'/'+label);
+  assert.equal(snapshot.submission_slots,2);assert.equal(snapshot.handoffs.some(m=>m.job_id==='mail'),held);
+  f.db.close();
+ }
 });

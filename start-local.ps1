@@ -1,11 +1,15 @@
 param(
-  [ValidateSet('start','stop','status','restart','foreground','import','package','shortcut','doctor','gemini')]
+  [ValidateSet('start','stop','status','restart','continuous','foreground','import','package','shortcut','doctor','gemini')]
   [string]$Action = 'start',
   [string]$File,
   [string]$Account,
   [int]$Port = 0,
   [switch]$Install,
-  [switch]$NoBrowser
+  [switch]$NoBrowser,
+  [Alias('owner-import')][string]$OwnerImport = 'owner-import',
+  [switch]$EnableStartup,
+  [switch]$DisableStartup,
+  [switch]$AtLogon
 )
 # ApplyPilot local program for Windows. Runs only on this computer
 # (http://localhost:<port>, bound to 127.0.0.1; default port 8080, change it with
@@ -111,7 +115,7 @@ function Get-RunningProcess {
 function Test-Healthy {
   try { return (Invoke-WebRequest -UseBasicParsing -Uri "$url/api/health" -TimeoutSec 3).StatusCode -eq 200 } catch { return $false }
 }
-function Test-PortFree {
+function Test-PortFree([int]$appPort = $script:appPort) {
   # Something answering on the port (for example a Docker service) means it is taken.
   $client = New-Object System.Net.Sockets.TcpClient
   try { if ($client.ConnectAsync('127.0.0.1', $appPort).Wait(700) -and $client.Connected) { return $false } } catch {} finally { $client.Dispose() }
@@ -122,8 +126,8 @@ function Test-PortFree {
   return $true
 }
 function Build-Extension { & node package-extension.js; if ($LASTEXITCODE -ne 0) { throw 'Extension packaging failed.' } }
-function Start-ApplyPilot {
-  Assert-Node; Initialize-Env; Build-Extension
+function Start-ApplyPilot([switch]$Initialized) {
+  if (-not $Initialized) { Assert-Node; Initialize-Env; Build-Extension }
   if (Get-RunningProcess) { Write-Host "ApplyPilot is already running at $url" }
   else {
     # Never stop or reuse another program's port.
@@ -136,7 +140,7 @@ function Start-ApplyPilot {
   }
   if ($appPort -ne 8080) { Write-Host "In the ApplyPilot helper popup choose This PC (localhost) and set the local port to $appPort." }
   Write-Host 'Use the Start/Stop switch on the dashboard to run or pause applications; it is remembered across restarts.'
-  if (-not $NoBrowser) { Start-Process "$url/setup" }
+  if (-not $NoBrowser -and $Action -ne 'continuous') { Start-Process "$url/setup" }
 }
 function Stop-ApplyPilot {
   $p = Get-RunningProcess
@@ -146,7 +150,102 @@ function Stop-ApplyPilot {
   Write-Host 'ApplyPilot stopped. Open applications in your browser are left as they are; nothing is submitted while it is stopped.'
 }
 
+# A per-installation mutex covers both double-clicks and simultaneous sign-in
+# launches. Account activation and startup registration are separate operations.
+$rootHash = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $rootBytes = [System.Text.Encoding]::UTF8.GetBytes($PSScriptRoot.ToUpperInvariant())
+  $installKey = [BitConverter]::ToString($rootHash.ComputeHash($rootBytes)).Replace('-', '').Substring(0, 16)
+} finally { $rootHash.Dispose() }
+
+function Set-ContinuousStartup([bool]$enabled) {
+  $folder = [Environment]::GetFolderPath('Startup')
+  $linkPath = Join-Path $folder "ApplyPilot continuous $installKey.lnk"
+  if (-not $enabled) {
+    if (Test-Path -LiteralPath $linkPath) { Remove-Item -LiteralPath $linkPath }
+    Write-Host 'Automatic startup at Windows sign-in is off.'
+    return
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  $link = $shell.CreateShortcut($linkPath)
+  $link.TargetPath = Join-Path $PSHOME 'powershell.exe'
+  $scriptPath = Join-Path $PSScriptRoot 'start-local.ps1'
+  $link.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $scriptPath + '" continuous -AtLogon -NoBrowser'
+  $link.WorkingDirectory = $PSScriptRoot
+  $link.Description = 'Start the local ApplyPilot service with its saved campaign state'
+  $link.Save()
+  Write-Host 'ApplyPilot will start at Windows sign-in and keep the saved campaign state.'
+}
+
+function Start-Continuous {
+  if ($EnableStartup -and $DisableStartup) { throw 'Choose one startup setting.' }
+  if ($DisableStartup) { Set-ContinuousStartup $false; return }
+  if ($AtLogon -and (Get-EnvValue @(Read-EnvLines) 'APPLYPILOT_LOCAL_CONTINUOUS') -ne 'true') { return }
+  Assert-Node; Initialize-Env
+  if ($appPort -eq 8081) { throw 'Port 8081 is reserved for local worker handoffs. Choose a different dashboard port.' }
+  $current = Get-RunningProcess
+  $headless = $false
+  if ($current) {
+    # A recycled PID or another application on this port must not be stopped.
+    $listener = Get-NetTCPConnection -LocalPort $appPort -State Listen -ErrorAction SilentlyContinue |
+      Where-Object { $_.OwningProcess -eq $current.Id -and $_.LocalAddress -eq '127.0.0.1' }
+    $owned = Get-CimInstance Win32_Process -Filter "ProcessId = $($current.Id)" -ErrorAction SilentlyContinue
+    if (-not $listener -or $owned.CommandLine -notmatch '--env-file=.env.local[" ]+start.js(?:[" ]|$)') {
+      throw 'Could not verify the existing local ApplyPilot process. Check its status before changing execution mode.'
+    }
+    $health = Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 5
+    $headless = $health.localContinuous -eq $true
+  } elseif (-not (Test-PortFree)) {
+    throw "Port $appPort is already used by another program. Choose another port with -Port."
+  }
+  if (-not $headless -and -not (Test-PortFree 8081)) {
+    throw 'A process is already using local worker port 8081. Keep only one local ApplyPilot worker running.'
+  }
+  if (-not $AtLogon -and -not (Test-Path -LiteralPath $OwnerImport -PathType Container)) { throw "Private owner-import folder not found: $OwnerImport" }
+  if (-not $AtLogon -or $Install) {
+    # The locked dependency's installer reuses its versioned browser cache.
+    & node node_modules/playwright/cli.js install chromium
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install the local Playwright Chromium browser.' }
+    Build-Extension
+  }
+  # Force the local runtime even if cloud environment settings were inherited.
+  # Use the same database, registration and upload settings as the normal launcher.
+  Set-EnvValues ([ordered]@{ PORT = $appPort; BIND_HOST = '127.0.0.1'; PUBLIC_ORIGIN = $url; SERVICE_ORIGIN = $url; LOCAL_BROWSER_ONLY = 'false' })
+  $env:BIND_HOST = '127.0.0.1'
+  $env:PORT = [string]$appPort
+  $env:PUBLIC_ORIGIN = $url
+  $env:SERVICE_ORIGIN = $url
+  $env:LOCAL_BROWSER_ONLY = 'false'
+  foreach ($setting in @('DATABASE_PATH','UPLOAD_DIR','SESSION_SECRET','REGISTRATION_CODE')) {
+    if (Get-EnvValue @(Read-EnvLines) $setting) { Remove-Item -LiteralPath "Env:$setting" -ErrorAction SilentlyContinue }
+  }
+  if (-not $AtLogon) {
+    $activateArgs = @('--env-file=.env.local','activate-local-campaign.js','--owner-import',$OwnerImport)
+    & node @activateArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Campaign activation stopped. Review the message above and rerun this launcher.' }
+    Set-EnvValues ([ordered]@{ APPLYPILOT_LOCAL_CONTINUOUS = 'true' })
+  }
+  $env:APPLYPILOT_LOCAL_CONTINUOUS = 'true'
+  if ($current -and -not $headless) {
+    Stop-ApplyPilot
+    if (-not $current.WaitForExit(10000)) { throw 'The previous local service is still closing. Run the launcher again.' }
+  }
+  Start-ApplyPilot -Initialized
+  $healthyWorker = $false
+  for ($i = 0; $i -lt 30 -and -not $healthyWorker; $i++) {
+    try { $healthyWorker = (Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 3).localWorkerOnline -eq $true } catch {}
+    if (-not $healthyWorker) { Start-Sleep -Seconds 1 }
+  }
+  if (-not $healthyWorker) { throw "The API is running but the local worker has not checked in. See $logFile.err." }
+  if ($EnableStartup) { Set-ContinuousStartup $true }
+  $dashboard = "$url/assistant?view=settings#automatic-campaign"
+  Write-Host "The worker runs on this PC while Windows is awake. Dashboard: $dashboard"
+  if (-not $AtLogon -and -not $NoBrowser) { Start-Process $dashboard }
+}
+
+function Invoke-LocalAction {
 switch ($Action) {
+  'continuous' { Start-Continuous }
   'start'      { Start-ApplyPilot }
   'stop'       { Stop-ApplyPilot }
   'restart'    { Stop-ApplyPilot; Start-ApplyPilot }
@@ -190,4 +289,15 @@ switch ($Action) {
     $link.TargetPath = Join-Path $PSScriptRoot 'ApplyPilot.cmd'; $link.WorkingDirectory = $PSScriptRoot; $link.Save()
     Write-Host 'Desktop shortcut created.'
   }
+}
+}
+$mutex = New-Object System.Threading.Mutex($false, "Local\ApplyPilot-$installKey")
+$acquired = $false
+try {
+  try { $acquired = $mutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+  if (-not $acquired) { throw 'Another ApplyPilot launcher is still working in this installation.' }
+  Invoke-LocalAction
+} finally {
+  if ($acquired) { $mutex.ReleaseMutex() }
+  $mutex.Dispose()
 }

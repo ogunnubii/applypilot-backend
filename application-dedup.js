@@ -9,7 +9,7 @@ function employerKeys(job){
  try{const u=new URL(job.url);if(/^(?:jobs\.ashbyhq\.com|(?:job-)?boards\.greenhouse\.io|jobs(?:\.eu)?\.lever\.co)$/.test(u.hostname))keys.push(companyKey(decodeURIComponent(u.pathname.split('/')[1])));}catch{}
  return keys.filter(Boolean);
 }
-function postingKey(value){
+export function postingKey(value){
  try{const u=new URL(value),p=u.pathname.split('/').filter(Boolean);
  if(u.hostname==='jobs.ashbyhq.com'&&/^[a-f0-9-]{36}$/i.test(p[1]||''))return 'ashby:'+p[0].toLowerCase()+':'+p[1].toLowerCase();
  if(/^(?:job-)?boards\.greenhouse\.io$/.test(u.hostname)&&p[1]==='jobs'&&/^\d+$/.test(p[2]||''))return 'greenhouse:'+p[0].toLowerCase()+':'+p[2];

@@ -242,7 +242,12 @@ async function openJob(id,auto=true,focus=false){
  else{record.tabId=tab.id;await saveRecord(record);if(focus||!auto){await chrome.tabs.update(tab.id,{active:true});if(Number.isInteger(tab.windowId))await chrome.windows.update(tab.windowId,{focused:true});}chrome.tabs.sendMessage(tab.id,{action:'fill'},{frameId:record?.frameId||0}).catch(()=>chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[record?.frameId||0]},files:['policy.js','content.js']})).catch(()=>{});}
  return {opened:true,attempted:record.attempted};
 }
-function eligible(j,s){
+function currentBrowserMember(job,campaign){
+ if(!campaign?.id)return true;
+ return campaign.enabled&&campaign.executor==='browser'&&campaign.members?.some(m=>m.job_id===job.id&&m.batch_number===campaign.current_batch&&m.outcome==='pending');
+}
+function eligible(j,s,campaign){
+ if(!currentBrowserMember(j,campaign))return false;
  const r=s.records[j.id];
  const review=j.metadata?.manualReview&&j.status==='needs_review'&&j.challenge==='Manual application';
  return (j.execution_mode==='local'||review)&&P.supported(j.url)&&!j.employer_hold&&j.metadata?.available!==false&&!j.local_attempt_at&&!r?.attempted&&!['Unconfirmed submission','Submission in progress','Sensitive action'].includes(j.challenge)&&
@@ -307,6 +312,15 @@ async function tick(){
  await followAutopilot();
  await presentNextReady().catch(()=>{});
  const s=await read();if(!s.enabled||s.userPaused)return;
+ let jobs,preparation,automatic,listingChecks;
+ try{({jobs,preparation,automatic,listing_checks:listingChecks}=await api('/jobs'));}
+ catch(e){await chrome.storage.local.set({error:e.message});return;}
+ const campaign=preparation?.enabled?null:automatic;
+ if(campaign?.id&&(!campaign.enabled||campaign.executor!=='browser')){
+  if(s.queue.length)await chrome.storage.local.set({queue:[]});
+  if(s.listing)await finishListing(s);
+  return;
+ }
  const active=Object.values(s.records).find(r=>r.auto&&['ready','verifying'].includes(r.phase));
  if(active){
   const tab=Number.isInteger(recordTabId(active))?await chrome.tabs.get(recordTabId(active)).catch(()=>null):null;
@@ -315,7 +329,7 @@ async function tick(){
   active.phase='blocked';active.auto=false;active.interrupted=!active.attempted;await saveRecord(active);
   await api('/jobs/'+active.id+'/local/progress','POST',{blocked:true,fields:[],message:active.attempted?'Submission uncertain; check employer receipt.':'Browser stopped responding. Reopen from extension.'}).catch(()=>{});
  }
- const waiting=Object.values(s.records).find(r=>r.siteRetryAt&&r.siteRetryAt<=Date.now());
+ const waiting=Object.values(s.records).find(r=>r.siteRetryAt&&r.siteRetryAt<=Date.now()&&currentBrowserMember(r,campaign));
  if(waiting){
   // The one allowed retry is a fresh GET of a new, empty landing page. Never replay form navigation.
   const tab=Number.isInteger(waiting.tabId)?await chrome.tabs.get(waiting.tabId).catch(()=>null):null;
@@ -333,10 +347,10 @@ async function tick(){
   }
   waiting.auto=false;waiting.phase='blocked';await saveRecord(waiting);
  }
- const fresh=await read();let jobs,preparation,listingChecks;try{({jobs,preparation,listing_checks:listingChecks}=await api('/jobs'));}catch(e){await chrome.storage.local.set({error:e.message});return;}
+ const fresh=await read();
  if(await recoverPreparation(jobs,preparation,fresh))return;
  if(await runListingCheck(Array.isArray(listingChecks)?listingChecks.map(j=>({...j,listing_check_due:true})):jobs,fresh))return;
- const candidates=jobs.filter(j=>(!preparation?.enabled||j.preparation)&&eligible(j,fresh));const queue=[...new Set([...fresh.queue,...candidates.map(j=>j.id)])].filter(id=>candidates.some(j=>j.id===id)).sort((a,b)=>(Number(candidates.find(j=>j.id===a)?.queue_position)||Infinity)-(Number(candidates.find(j=>j.id===b)?.queue_position)||Infinity)||Number(candidates.find(j=>j.id===b)?.match_score||0)-Number(candidates.find(j=>j.id===a)?.match_score||0));await chrome.storage.local.set({queue,error:''});const id=queue[0];if(!id)return;
+ const candidates=jobs.filter(j=>(!preparation?.enabled||j.preparation)&&eligible(j,fresh,campaign));const queue=[...new Set([...fresh.queue,...candidates.map(j=>j.id)])].filter(id=>candidates.some(j=>j.id===id)).sort((a,b)=>(Number(candidates.find(j=>j.id===a)?.queue_position)||Infinity)-(Number(candidates.find(j=>j.id===b)?.queue_position)||Infinity)||Number(candidates.find(j=>j.id===b)?.match_score||0)-Number(candidates.find(j=>j.id===a)?.match_score||0));await chrome.storage.local.set({queue,error:''});const id=queue[0];if(!id)return;
  try{await openJob(id,true);await chrome.storage.local.set({queue:queue.slice(1),error:''});}
  catch(e){if([400,409].includes(e.status)){await saveRecord({id,url:candidates.find(j=>j.id===id).url,auto:false,phase:'blocked',touched:Date.now()});await chrome.storage.local.set({queue:queue.slice(1),error:'Skipped blocked application: '+e.message});}else await chrome.storage.local.set({error:e.message});}
 }
@@ -423,7 +437,7 @@ async function handle(m,sender){
   if(m.action==='stop'){const s=await read();for(const r of Object.values(s.records)){r.auto=false;r.siteRetryAt=0;}await chrome.storage.local.set({enabled:false,userPaused:true,records:s.records});await api('/autopilot','PUT',{running:false,source:'extension'}).catch(()=>{});return {};}
   if(m.action==='start'){
    await api('/autopilot','PUT',{running:true,source:'extension'}).catch(()=>{});
-   const {jobs}=await api('/jobs'),s=await read();const ids=jobs.filter(j=>eligible(j,s)).map(j=>j.id);
+   const {jobs,preparation,automatic}=await api('/jobs'),s=await read();const ids=jobs.filter(j=>(!preparation?.enabled||j.preparation)&&eligible(j,s,preparation?.enabled?null:automatic)).map(j=>j.id);
    await chrome.storage.local.set({queue:[...new Set([...s.queue,...ids])],enabled:true,userPaused:false,error:''});await tick();return {count:ids.length};
   }
  }

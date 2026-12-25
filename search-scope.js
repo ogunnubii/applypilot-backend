@@ -1,3 +1,4 @@
+import {canDiscoverFromCanada} from './tech-search.js';
 import {createHash} from 'node:crypto';
 import {workEligibility} from './work-eligibility.js';
 // Explicit discovery constraints, separate from ranking preferences. No applicant
@@ -166,8 +167,13 @@ function foreignSponsorshipEligibility(job,scope){
 // Recheck a newly configured scope against pre-existing pending jobs without
 // rewriting their receipts, attempts, status, or historical search metadata.
 export function currentSearchScope(db,job){
- if(!db.prepare('PRAGMA table_info(searches)').all().some(c=>c.name==='scope_json'))return null;
- const search=db.prepare('SELECT scope_json FROM searches WHERE user_id=? AND applicant_id=? AND enabled=1 AND scope_json IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1').get(job.user_id,job.applicant_id);
+ const columns=db.prepare('PRAGMA table_info(searches)').all();
+ if(!columns.some(c=>c.name==='scope_json'))return null;
+ // Existing explicitly configured search scopes remain authoritative for submissions.
+ const hasPreset=columns.some(c=>c.name==='discovery_only');
+ const fields=hasPreset?'scope_json,discovery_only':'scope_json',order=hasPreset?'discovery_only ASC,':'';
+ const search=db.prepare('SELECT '+fields+' FROM searches WHERE user_id=? AND applicant_id=? AND enabled=1 AND scope_json IS NOT NULL ORDER BY '+order+'created_at DESC,id DESC LIMIT 1').get(job.user_id,job.applicant_id);
+ if(search?.discovery_only&&!canDiscoverFromCanada(db.prepare('SELECT answers_json FROM applicants WHERE user_id=? AND id=?').get(job.user_id,job.applicant_id)))return null;
  return search?normalizeSearchScope(JSON.parse(search.scope_json)):null;
 }
 export function currentScopeAssessment(db,job){

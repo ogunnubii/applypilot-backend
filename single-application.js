@@ -1,7 +1,7 @@
 import {freshNativeAssessment} from './native-posting.js';
 import {installUnresolvedAttempts,unresolvedAttemptQuarantined,unresolvedAttemptEligibility,unresolvedAttemptMarker} from './unresolved-attempts.js';
 import {preparationCampaign,preparationMember,preparationPreferenceProblem} from './preparation-campaign.js';
-import {automaticCampaign,automaticMember,automaticClaimProblem,automaticAllowsSubmit} from './automatic-campaign.js';
+import {automaticCampaign,automaticMember,automaticClaimProblem,automaticAllowsSubmit,recordAutomaticSubmissionSlot} from './automatic-campaign.js';
 import {matchAssessment} from './matching.js';
 import {currentScopeAssessment,currentSearchScope,scopeIntent,searchScopeSignature} from './search-scope.js';
 import {prioritizeApplications} from './application-diversity.js';
@@ -255,6 +255,7 @@ export function reserveAutonomousAttempt(db,jobId,userId,owner){
   if(globalThis.ApplyPilotPolicy.nativeBoard(j.url)&&(j.status!=='local_browser'||owner==='hosted-worker'||!freshNativeAssessment(metadataFor(j))))throw Error('A fresh eligible LinkedIn/Indeed posting check in your browser is required before submission.');
   if(j.status==='running'&&(owner!=='hosted-worker'||j.local_owner||db.prepare('SELECT execution_mode FROM applicants WHERE id=?').get(j.applicant_id)?.execution_mode!=='cloud'))throw Error('The selected execution environment is no longer authorized.');
   if(j.status==='local_browser'&&['blocked','uncertain','verifying'].includes(j.local_phase))throw Error('The employer form needs review before automatic submission.');
+  recordAutomaticSubmissionSlot(db,j);
   db.prepare('INSERT INTO autonomous_attempts VALUES(?,?,?)').run(jobId,owner,now());
   db.prepare("UPDATE jobs SET local_attempt_at=?,local_phase='verifying',challenge='Submission in progress',updated_at=? WHERE id=?").run(now(),now(),jobId);
   for(const [type,message] of [['submission_started','Autonomous submission intent saved before the employer action.'],['automatic_submission','Selected application authorized for one automatic Submit click.']])db.prepare('INSERT INTO events(job_id,at,type,message) VALUES(?,?,?,?)').run(jobId,now(),type,message);

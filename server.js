@@ -1,9 +1,11 @@
+import {configureCampaignDiscovery} from './campaign-discovery.js';
 import {createHash} from 'node:crypto';
 import {resolvePendingAnswers} from './pending-answers.js';
 import {exportPreparationLedger,reservePreparation} from './preparation-handoff.js';
 import {parkUnresolvedAttempt,unresolvedAttemptState,unresolvedAttemptMarker} from './unresolved-attempts.js';
 import {installReceiptSync,syncLocalReceipt} from './receipt-sync.js';
-import {automaticCampaign,automaticMember,automaticSnapshot,startManualBatch,startAutomaticCampaign,stopAutomaticCampaign,populateAutomaticCampaign,recoverAutomaticPreparation} from './automatic-campaign.js';
+import {previewCampaignLedger,importCampaignLedger,campaignLedgerItems,campaignLedgerLanes} from './campaign-ledger.js';
+import {recheckImportedCampaignLimit,automaticClaimProblem,previewAutomaticCampaign,automaticCampaign,automaticMember,automaticSnapshot,startManualBatch,startAutomaticCampaign,stopAutomaticCampaign,populateAutomaticCampaign,recoverAutomaticPreparation} from './automatic-campaign.js';
 import {preparationCampaign,preparationMember,startPreparationCampaign,populatePreparationCampaign,preparationSnapshot,preparationClaimProblem,recordPreparationProgress} from './preparation-campaign.js';
 import {searchInstruction,normalizeSearchScope,setSearchRemotePreference} from './search-scope.js';
 import {canEmailAccount} from './account-policy.js';
@@ -103,9 +105,12 @@ function createResumeSearch(uid,applicant,roles){
   return instruction;
 }
 const allowedOrigins=new Set([origin,process.env.SERVICE_ORIGIN,'https://applypilot-jobs.pages.dev'].filter(Boolean));
-createServer(async(req,res)=>{res.setHeader('x-robots-tag','noindex, nofollow');res.setHeader('referrer-policy','no-referrer');res.setHeader('x-content-type-options','nosniff');const requestOrigin=req.headers.origin;if(requestOrigin&&!allowedOrigins.has(requestOrigin))return send(res,403,{error:'Origin not allowed'});res.setHeader('access-control-allow-origin',requestOrigin||origin);res.setHeader('vary','Origin');res.setHeader('access-control-allow-headers','authorization,content-type,x-applypilot-device');res.setHeader('access-control-allow-methods','GET,POST,PUT,DELETE,OPTIONS');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return}
+const localContinuous=process.env.APPLYPILOT_LOCAL_CONTINUOUS==='true'&&process.env.LOCAL_BROWSER_ONLY!=='true'&&process.env.BIND_HOST==='127.0.0.1';
+const bootTime=Date.now();
+export const apiServer=createServer(async(req,res)=>{res.setHeader('x-robots-tag','noindex, nofollow');res.setHeader('referrer-policy','no-referrer');res.setHeader('x-content-type-options','nosniff');const requestOrigin=req.headers.origin;if(requestOrigin&&!allowedOrigins.has(requestOrigin))return send(res,403,{error:'Origin not allowed'});res.setHeader('access-control-allow-origin',requestOrigin||origin);res.setHeader('vary','Origin');res.setHeader('access-control-allow-headers','authorization,content-type,x-applypilot-device');res.setHeader('access-control-allow-methods','GET,POST,PUT,DELETE,OPTIONS');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return}
 try{let path=new URL(req.url,'http://localhost').pathname;if(await servePublicSite(req,res))return;if(req.method==='GET'&&['/assistant','/signup','/login','/assistant.js'].includes(path)){res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"});res.end(await readFile(new URL(path.endsWith('.js')?'./assistant-client.js':'./assistant-page.html',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/form-policy.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./extension/policy.js',import.meta.url)));return;}
+if(req.method==='GET'&&path==='/campaign-controls.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(await readFile(new URL('./web/campaign-controls.js',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/dashboard-panels.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web/dashboard-panels.js',import.meta.url)));return;}
 if(req.method==='GET'&&['/preparation-handoff','/preparation-handoff.js'].includes(path)){
  res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(await readFile(new URL(path.endsWith('.js')?'./web/preparation-handoff.js':'./web/preparation-handoff.html',import.meta.url)));return;
@@ -115,7 +120,7 @@ if(req.method==='GET'&&['/setup','/setup.js'].includes(path)){
 }
 if(req.method==='GET'&&path==='/applypilot-local.zip'){const archive=await extensionArchive();res.writeHead(200,{'content-type':'application/zip','content-disposition':'attachment; filename="applypilot-local-0.7.5.zip"','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(archive);return;}
 if(req.method==='GET'&&path==='/local-browser.html'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web/local-browser.html',import.meta.url)));return;}
-if(path==='/api/health')return send(res,200,{ok:true,commit:process.env.RAILWAY_GIT_COMMIT_SHA||null,release:'2026-10-12-canadian-location-recovery',extensionVersion:'0.7.5',aiConfigured:!!(process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL),googleResearchConfigured:!!process.env.GEMINI_API_KEY});
+if(path==='/api/health')return send(res,200,{ok:true,localContinuous,localWorkerOnline:localContinuous&&Date.parse(db.prepare('SELECT heartbeat FROM worker_status WHERE id=1').get()?.heartbeat)>=Math.max(bootTime,Date.now()-45000),commit:process.env.RAILWAY_GIT_COMMIT_SHA||null,release:'2026-10-12-canadian-location-recovery',extensionVersion:'0.7.5',aiConfigured:!!(process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL),googleResearchConfigured:!!process.env.GEMINI_API_KEY});
 if(['/api/signup','/api/register','/api/login'].includes(path)&&req.method==='POST'){
  const input=JSON.parse(await body(req,4096));
  if(!input||typeof input!=='object'||Array.isArray(input))return send(res,400,{error:'Enter your email and password.'});
@@ -194,6 +199,23 @@ if(path==='/api/application-batch'&&['GET','POST'].includes(req.method)){try{if(
 if(path==='/api/work-focus/start-one'&&req.method==='POST'){try{const input=JSON.parse(await body(req));return send(res,200,startOneApplication(db,uid,input.job_id));}catch(e){return send(res,409,{error:e.message});}}
 if(path==='/api/work-focus/prepare-one'&&req.method==='POST'){try{const input=JSON.parse(await body(req));return send(res,200,startOneApplication(db,uid,input.job_id,{auto_submit:false}));}catch(e){return send(res,409,{error:e.message});}}
 if(path==='/api/work-focus'&&['GET','PUT'].includes(req.method)){try{return send(res,200,req.method==='PUT'?setWorkFocus(db,uid,JSON.parse(await body(req))):ensureFocusedJob(db,uid));}catch(e){return send(res,409,{error:e.message});}}
+if(path==='/api/campaign-ledger'&&req.method==='GET')return send(res,200,{lanes:campaignLedgerLanes(db,uid)});
+if(path==='/api/campaign-ledger/items'&&req.method==='GET'){
+ const lane=new URL(req.url,'http://localhost').searchParams.get('lane');
+ return send(res,200,{items:campaignLedgerItems(db,uid,lane)});
+}
+if(['/api/campaign-ledger/preview','/api/campaign-ledger/import'].includes(path)&&req.method==='POST'){
+ try{
+  const input=JSON.parse(await body(req,2*1024*1024));
+  if(typeof input.csv!=='string'||Buffer.byteLength(input.csv)>1024*1024)return send(res,400,{error:'Choose a CSV of 1 MiB or less.'});
+  if(path.endsWith('/preview'))return send(res,200,previewCampaignLedger(input.csv));
+  return send(res,200,importCampaignLedger(db,uid,{csv:input.csv,lane:input.lane},recheckImportedCampaignLimit));
+ }catch(error){return send(res,400,{error:error.message});}
+}
+if(path==='/api/automatic-campaign/preview'&&req.method==='GET'){
+ const applicantId=new URL(req.url,'http://localhost').searchParams.get('applicant_id');
+ try{return send(res,200,previewAutomaticCampaign(db,uid,applicantId));}catch(error){return send(res,400,{error:error.message});}
+}
 if(path==='/api/automatic-campaign/manual-batch'&&req.method==='POST'){try{return send(res,200,startManualBatch(db,uid,JSON.parse(await body(req))));}catch(error){return send(res,409,{error:error.message});}}
 if(path==='/api/automatic-campaign/recover'&&req.method==='POST'){try{const input=JSON.parse(await body(req));return send(res,200,recoverAutomaticPreparation(db,uid,input.job_id));}catch(error){return send(res,409,{error:error.message});}}
 if(path==='/api/automatic-campaign'&&['GET','POST','PUT'].includes(req.method)){
@@ -267,6 +289,11 @@ if(path==='/api/funnel'&&req.method==='GET')return send(res,200,funnelStatus(db,
 const manualFunnel=path.match(/^\/api\/funnel\/([a-f0-9-]+)\/manual$/);
 if(manualFunnel&&req.method==='POST')return send(res,201,loadManualApplication(db,uid,manualFunnel[1],JSON.parse(await body(req))));
 if(path==='/api/funnel'&&req.method==='POST'){const result=createFunnelBatch(db,uid,JSON.parse(await body(req,1100000)));setImmediate(funnelTick);return send(res,201,result);}
+if(path==='/api/campaign-discovery'&&req.method==='POST'){
+ const x=JSON.parse(await body(req));
+ try{return send(res,200,configureCampaignDiscovery(db,uid,x));}
+ catch(error){return send(res,400,{error:error.message});}
+}
 if(path==='/api/funnel/discovery'&&req.method==='POST'){const x=JSON.parse(await body(req)),result=enableWorldwideDiscovery(db,uid,x.applicant_id);setImmediate(()=>runSearch(result.id,uid).catch(error=>console.error('Worldwide discovery:',error.message)));return send(res,200,result);}
 const funnelRetry=path.match(/^\/api\/funnel\/([a-f0-9-]+)\/retry$/);
 if(funnelRetry&&req.method==='POST'){const result=retryFunnelItem(db,uid,funnelRetry[1]);setImmediate(funnelTick);return send(res,200,result);}
@@ -367,7 +394,8 @@ if(localRoute){
  if(unresolvedAttemptMarker(db,uid,j.id)&&action!=='submitted')return send(res,409,{error:'This unresolved application is parked. Only a genuine employer receipt can reconcile it; execution and retries are blocked.'});
  if(typeof owner!=='string'||!/^[a-f0-9-]{36}$/.test(owner))return send(res,400,{error:'Update the extension and reconnect this browser'});
  if(action==='claim'&&req.method==='POST'){
-  if(automaticMember(db,j))return send(res,409,{error:'This automatic campaign application belongs to the hosted worker.'});
+  if(automaticMember(db,j)&&automaticCampaign(db,uid)?.executor!=='browser')return send(res,409,{error:'This automatic campaign application belongs to the hosted worker.'});
+  const automaticProblem=automaticMember(db,j)&&automaticClaimProblem(db,j);if(automaticProblem)return send(res,409,{error:automaticProblem});
   const savedQueueProblem=preparationClaimProblem(db,j)??savedSearchClaimProblem(db,j);if(savedQueueProblem)return send(res,409,{error:savedQueueProblem});
   // Before a form opens: weak role fit or a scope contradiction (for example
   // "remote" with required office attendance) is a recorded blocker, not a fill.
@@ -465,6 +493,7 @@ if(localRoute){
   return send(res,200,{marked});
  }
  if(action==='step'&&req.method==='POST'){
+  const automaticProblem=automaticMember(db,j)&&automaticClaimProblem(db,j);if(automaticProblem)return send(res,409,{error:automaticProblem});
   const campaign=preparationCampaign(db,uid),member=preparationMember(db,j);
   if(member&&(!campaign?.enabled||member.excluded_at||member.campaign_id!==campaign.id))return send(res,409,{error:'This preparation campaign is paused or this form is outside its current selection.'});
   const p=db.prepare('SELECT consent FROM applicants WHERE id=?').get(j.applicant_id);

@@ -74,3 +74,46 @@ test('Gemini key setup reads a hidden prompt, writes only .env.local and never p
  for(const [,printed] of block.matchAll(/(?:Write-Host|Write-Output|Out-File|Add-Content)\s+([^;}\r\n]+)/g))assert(!/\$key\b/.test(printed),'key printed: '+printed);
  assert.match(ps1,/'doctor'\s+\{ Assert-Node; Initialize-Env; & node --env-file=\.env\.local doctor\.js \}/);
 });
+
+test('continuous Windows launcher uses the local DB, pinned Chromium, a live worker heartbeat and a separate sign-in wakeup',()=>{
+ const path=new URL('../Start-ApplyPilot-Continuous.cmd',import.meta.url);
+ const script=readFileSync(path,'utf8');
+ assert(script.includes('\r\n'));assert.match(script,/start-local\.ps1" continuous %\*/);
+ const block=ps1.slice(ps1.indexOf('function Start-Continuous {'),ps1.indexOf('function Invoke-LocalAction {'));
+ assert.match(block,/BIND_HOST = '127\.0\.0\.1'/);assert.match(block,/LOCAL_BROWSER_ONLY = 'false'/);
+ assert.match(block,/node node_modules\/playwright\/cli\.js install chromium/);
+ assert.match(block,/if \(-not \$AtLogon\) \{\s*\$activateArgs = @\('--env-file=\.env\.local','activate-local-campaign\.js','--owner-import',\$OwnerImport\)/);
+ assert.match(block,/if \(\$AtLogon -and .*'APPLYPILOT_LOCAL_CONTINUOUS'.*'true'\) \{ return \}/);
+ assert.match(ps1,/GetFolderPath\('Startup'\)/);assert.match(ps1,/continuous -AtLogon -NoBrowser/);
+ assert.match(block,/if \(\$EnableStartup\) \{ Set-ContinuousStartup \$true/);
+ assert.match(block,/\.localWorkerOnline -eq \$true/);
+ assert.match(ps1,/\$mutex\.WaitOne\(30000\)/);
+});
+
+test('PowerShell 5.1 sign-in startup leaves a never-activated install untouched',{skip:process.platform!=='win32'},async()=>{
+ const {mkdtemp,copyFile,readdir,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{spawnSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'applypilot dormant '));
+ try{
+  const launcher=join(dir,'start-local.ps1');await copyFile(new URL('../start-local.ps1',import.meta.url),launcher);
+  const result=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',launcher,'continuous','-AtLogon','-NoBrowser'],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr||result.stdout);
+  assert.deepEqual(await readdir(dir),['start-local.ps1']);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('the service supervisor acquires the API socket before starting a managed worker',async()=>{
+ const {mkdtemp,copyFile,writeFile,rm,access}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{spawn}=await import('node:child_process'),{createServer}=await import('node:net'),{once}=await import('node:events');
+ const dir=await mkdtemp(join(tmpdir(),'applypilot-supervisor-')),other=createServer();
+ try{
+  other.listen(0,'127.0.0.1');await once(other,'listening');
+  await copyFile(new URL('../start.js',import.meta.url),join(dir,'start.js'));
+  await writeFile(join(dir,'package.json'),'{"type":"module"}');
+  await writeFile(join(dir,'server.js'),"import {createServer} from 'node:net';export const apiServer=createServer().listen(Number(process.env.PORT),'127.0.0.1');");
+  await writeFile(join(dir,'worker.js'),"import {writeFileSync} from 'node:fs';writeFileSync('unexpected-worker','started');");
+  const child=spawn(process.execPath,['start.js'],{cwd:dir,env:{...process.env,LOCAL_BROWSER_ONLY:'false',PORT:String(other.address().port)},stdio:'ignore'});
+  const [code]=await once(child,'exit');
+  assert.notEqual(code,0);await assert.rejects(access(join(dir,'unexpected-worker')));
+  const worker=readFileSync(new URL('../worker.js',import.meta.url),'utf8');
+  assert.match(worker,/if\(!process.connected\)process.exit\(0\);\s*process.once\('disconnect',\(\)=>process.exit\(0\)\)/);
+ }finally{other.close();await rm(dir,{recursive:true,force:true});}
+});

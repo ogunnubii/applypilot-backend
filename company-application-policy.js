@@ -58,7 +58,7 @@ export function markExactRequisitionDuplicate(db,job,policy,{at=new Date().toISO
  return {id:job.id,company:job.company,title:job.title,status:changed?'duplicate':job.status,reason:message};
 }
 
-export function isCompanyApplicationPolicyError(error){return new RegExp(LIMIT_ERROR+'|'+DUPLICATE_ERROR+'|Application reserved by ApplyPilot 2','i').test(String(error?.message||error));}
+export function isCompanyApplicationPolicyError(error){return new RegExp(LIMIT_ERROR+'|'+DUPLICATE_ERROR+'|Application reserved by ApplyPilot 2|Opening held by imported campaign tracker','i').test(String(error?.message||error));}
 
 export function registerCompanyApplicationPolicyFunctions(db){
  db.function('application_company_keys',{deterministic:true},(company,url)=>keysJSON({company,url}));

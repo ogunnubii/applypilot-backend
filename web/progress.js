@@ -437,7 +437,9 @@ async function openHandoff(job){
 function localAutofillProblem(job){
  // Local autofill claims execution ownership. Historical automatic members
  // remain hosted even when absent from the limited campaign snapshot.
- if(job.automatic_member||(activeAutomatic.members||[]).some(m=>m.job_id===job.id))return 'This application belongs to the hosted worker. Local autofill is unavailable. Use the existing hosted form if one is available.';
+ const member=(activeAutomatic.members||[]).find(m=>m.job_id===job.id);
+ if(activeAutomatic.executor==='browser'&&activeAutomatic.enabled&&member?.batch_number===activeAutomatic.current_batch&&member.outcome==='pending')return '';
+ if(job.automatic_member||member)return 'This application belongs to the hosted worker. Local autofill is unavailable. Use the existing hosted form if one is available.';
  if(activeAutomatic.id&&!activePreparation.enabled)return activeAutomatic.enabled?'This job is outside the current automatic batch. Local autofill is unavailable while this campaign is active.':'Automatic campaign is stopped. Local autofill is unavailable in this queue.';
  return '';
 }
@@ -482,7 +484,7 @@ function renderAutomaticCampaign(c={},preparation={}){
  const signature=JSON.stringify([c,preparation.applicant_id]);if(box.dataset.signature===signature)return;box.dataset.signature=signature;const historyOpen=!!box.querySelector('details')?.open;
  const manual=c.mode==='prepare_only';
  box.replaceChildren(el('h2',manual?'Preparation only · you click Submit':'Automatic applications · batches of 20'));
- box.append(el('p',manual?'ApplyPilot prepares fresh eligible forms using your saved facts and AI. Final Submit stays with you. Up to three filled forms stay live for 12 hours; submitting frees a place for the next form. Unknown required facts defer that job. Previous attempts stay protected.':'The hosted worker selects fresh eligible jobs using your saved search, pay target and approved facts. It prepares and submits supported forms automatically. Employer receipts determine success. Unknown facts, verification and declarations remain blocked; previous attempts are never retried.'));
+ box.append(el('p',manual?'ApplyPilot prepares fresh eligible forms using your saved facts and AI. Final Submit stays with you. Up to three filled forms stay live for 12 hours; submitting frees a place for the next form. Unknown required facts defer that job. Previous attempts stay protected.':(c.executor==='browser'?'Your connected browser':'The hosted worker')+' selects fresh eligible jobs using your saved search, pay target and approved facts. It prepares and submits supported forms automatically. Employer receipts determine success. Unknown facts, verification and declarations remain blocked; previous attempts are never retried.'));
  if(c.id){
   box.append(el('p',(c.enabled?'Active':'Stopped')+' · Batch '+c.current_batch+' · '+c.selected+'/20 selected · '+c.settled+' settled.'));
   if(manual)box.append(el('p',String(c.ready||0)+' filled forms available for your Submit click. Counts below include previous batches.'));
@@ -492,11 +494,21 @@ function renderAutomaticCampaign(c={},preparation={}){
   const history=el('details');history.open=historyOpen;history.append(el('summary','Batch outcomes and receipt evidence'));const list=el('ol');
   for(const m of c.members||[]){const item=el('li'),link=el('a',m.company+' — '+m.title);link.href=m.url;link.target='_blank';link.rel='noopener';item.append(link,el('span',' · Batch '+m.batch_number+' · '+m.outcome+(m.evidence?.completion?' · '+m.evidence.completion:'')+(m.receipt_at?' · '+new Date(m.receipt_at).toLocaleString():'')));if(m.confirmation)item.append(el('p',m.confirmation));else if(m.reason)item.append(el('p',m.reason));if(c.enabled&&m.batch_number===c.current_batch&&m.outcome==='blocked'&&['Missing answers','Form validation','Sensitive action','Worker error','Employer declaration'].includes(m.reason)){const retry=el('button','Resume automatic preparation for '+m.company);retry.type='button';retry.onclick=async()=>{retry.disabled=true;$('#notice').textContent='';try{await api('/automatic-campaign/recover','POST',{job_id:m.job_id});box.dataset.signature='';await refresh(true);}catch(error){$('#notice').textContent=error.message;retry.disabled=false;}};item.append(retry);}list.append(item);}history.append(list);box.append(history);
  }
+ const controls=(!manual||!c.enabled)&&globalThis.ApplyPilotCampaignControls?.mount(box,c,api);
  const profile=el('select');profile.setAttribute('aria-label','Automatic campaign applicant profile');
  const applicantId=c.applicant_id||preparation.applicant_id;
+ if(controls)controls.profileId=()=>applicantId||profile.value;
  if(!applicantId){box.append(profile);api('/applicants').then(data=>{for(const p of data.applicants||[]){const option=el('option',p.name);option.value=p.id;profile.append(option);}}).catch(e=>$('#notice').textContent=e.message);}
  const button=el('button',c.enabled?(manual?'Stop preparation':'Stop automatic applications'):c.id?(manual?'Resume preparation only':'Resume automatic batches of 20'):'Start automatic batches of 20');button.type='button';
- button.onclick=async()=>{button.disabled=true;try{await api('/automatic-campaign',c.enabled?'PUT':'POST',c.enabled?{enabled:false}:{mode:manual?'prepare_only':'automatic',auto_submit:!manual,batch_size:20,applicant_id:applicantId||profile.value});box.dataset.signature='';await refresh(true);}catch(error){$('#notice').textContent=error.message;button.disabled=false;}};box.append(button);
+ button.onclick=async()=>{button.disabled=true;try{await api('/automatic-campaign',c.enabled?'PUT':'POST',c.enabled?{enabled:false}:{mode:manual?'prepare_only':'automatic',auto_submit:!manual,batch_size:20,applicant_id:applicantId||profile.value,...(!manual&&controls?controls.startOptions():{})});box.dataset.signature='';await refresh(true);}catch(error){$('#notice').textContent=error.message;button.disabled=false;}};box.append(button);if(controls&&!manual)controls.bind(button);
+ if(manual&&!c.enabled&&controls){
+  const start=el('button','Start automatic applications with fresh jobs');start.type='button';
+  start.onclick=async()=>{start.disabled=true;try{
+   await api('/automatic-campaign','POST',{applicant_id:applicantId||profile.value,mode:'automatic',auto_submit:true,batch_size:20,expected_batch:c.current_batch,...controls.startOptions()});
+   box.dataset.signature='';await refresh(true);
+  }catch(error){$('#notice').textContent=error.message;start.disabled=false;}};
+  box.append(start);controls.bind(start);
+ }
  if(c.id&&!c.enabled){const next=el('button','Prepare fresh batch '+(c.current_batch+1)+' — I click Submit');next.type='button';next.onclick=async()=>{next.disabled=true;try{await api('/automatic-campaign/manual-batch','POST',{applicant_id:applicantId,mode:'prepare_only',auto_submit:false,batch_size:20,expected_batch:c.current_batch});box.dataset.signature='';await refresh(true);}catch(error){$('#notice').textContent=error.message;next.disabled=false;}};box.append(next);}
 }
 function renderPreparationCampaign(c={}){

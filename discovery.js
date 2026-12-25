@@ -3,7 +3,7 @@ import {normalizeSearchScope,scopeIntent,searchPriority,currentSearchScope,searc
 import {ashbyPosting} from './ashby-posting.js';
 import {supportIntent,remoteCanadaIntent,t4FallbackIntent,refreshSalaryRates} from './support-career.js';
 import {batchPreferences} from './application-batches.js';
-import {worldwideTechIntent} from './tech-search.js';
+import {worldwideTechIntent,canDiscoverFromCanada} from './tech-search.js';
 import {excludesFrench,frenchApplication,archiveFrench} from './language-policy.js';
 import {employerHold} from './employer-limits.js';
 import {companyApplicationPolicy,deferForCompanyLimit,isCompanyApplicationPolicyError,markExactRequisitionDuplicate} from './company-application-policy.js';
@@ -242,7 +242,14 @@ async function executeSearch(id,userId){
  if(!search)throw Error('Search not found');
  const applicant=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(search.applicant_id,userId);
  if(!applicant)throw Error('Applicant not found');
+ if(search.discovery_only && !canDiscoverFromCanada(applicant)){
+  const reason='Discovery paused because Canadian work authorization is no longer confirmed in the profile.';
+  db.prepare('UPDATE searches SET enabled=0,last_error=? WHERE id=?').run(reason,search.id);
+  return {scanned:0,added:0,queued:0,errors:[reason]};
+ }
  const resolved=searchIntentForApplicant(search,applicant,currentSearchScope(db,{user_id:userId,applicant_id:applicant.id})),intent=resolved.intent,requestedBoards=[...JSON.parse(search.boards_json),...parseBoards(process.env.DISCOVERY_BOARDS||'')],boards=[...new Set([...requestedBoards,...(intent.broadTech||intent.supportCareer?[...curatedBoards(intent,applicant.focus),...defaultBoards]:[...defaultBoards,...curatedBoards(intent,applicant.focus)])].map(board=>board.replace('job-boards.greenhouse.io','boards.greenhouse.io')))];
+ const primaryScope=search.discovery_only&&currentSearchScope(db,{user_id:userId,applicant_id:applicant.id});
+ const supplemental=!!primaryScope&&searchScopeSignature(primaryScope)!==searchScopeSignature(intent.scope);
  const batch=sourceBatch(spreadDiscoveryBoards(boards),search.source_cursor);
  if(search.auto_generated&&resolved.instruction!==search.instruction)db.prepare('UPDATE searches SET instruction=? WHERE id=?').run(resolved.instruction,id);
  db.prepare('UPDATE searches SET last_run=?,last_error=NULL,source_cursor=? WHERE id=?').run(now(),batch.next,id);
@@ -267,7 +274,7 @@ async function executeSearch(id,userId){
   }
   if(excludesFrench(db,userId)&&frenchApplication(job))continue;
   const metadata={...jobIntelligence(job,intent,applicant.focus),foundVia:'direct-discovery'},existing=db.prepare('SELECT * FROM jobs WHERE applicant_id=? AND normalized_url=?').get(applicant.id,url);
-  if(existing)saveMetadata(existing.id,metadata);
+  if(existing&&!supplemental)saveMetadata(existing.id,metadata);
   if(intent.worldwideEligibility&&!metadata.eligibility.eligible)continue;
   if(intent.supportCareer&&(!metadata.supportCareer?.strong||!metadata.salaryTarget?.eligible))continue;
   const ck=companyKey(job.company),tk=historyKey(job.title);
@@ -285,10 +292,10 @@ async function executeSearch(id,userId){
    .run(jobId,userId,applicant.id,String(job.title).slice(0,200),String(job.company).slice(0,200),url,url,'Source: '+job.source+(job.location?' · '+String(job.location).slice(0,100):'')+' · '+metadata.reasons.join(' · '),date,date);
   if(result.changes){saveMetadata(jobId,metadata);added++;event(jobId,'discovered',JSON.stringify({searchId:search.id,source:job.source,discoveredAt:date}));event(jobId,'saved','Found by search: '+resolved.instruction);}
  }
- const enrichment=await refreshTrackedJobs(userId,applicant,intent);archiveFrench(db,userId);errors.push(...enrichment.errors);
+ const enrichment=supplemental?{refreshed:0,errors:[]}:await refreshTrackedJobs(userId,applicant,intent);archiveFrench(db,userId);errors.push(...enrichment.errors);
  // The account-wide pipeline includes every found role, regardless of ranking. Prior attempts remain protected.
- if(pipelineEnabled(db,userId))queued+=queueFoundApplications(db,userId,{applicantId:applicant.id}).queued;
- else if(search.auto_queue&&applicant.consent&&applicant.email&&applicant.resume_path){
+ if(!search.discovery_only&&pipelineEnabled(db,userId))queued+=queueFoundApplications(db,userId,{applicantId:applicant.id}).queued;
+ else if(!search.discovery_only&&search.auto_queue&&applicant.consent&&applicant.email&&applicant.resume_path){
  const pending=db.prepare("SELECT * FROM jobs WHERE user_id=? AND applicant_id=? AND status='saved' AND challenge IS NULL AND local_attempt_at IS NULL AND attempts=0 ORDER BY match_score DESC,created_at DESC,id").all(userId,applicant.id).sort((a,b)=>searchPriority(a)-searchPriority(b));
   const ready=pending.filter(row=>nextApplicationEligible(row)&&!employerHold(db,row)&&!priorApplication(db,userId,row)&&!db.prepare('SELECT 1 FROM external_application_history WHERE user_id=? AND company_key=? AND title_key=?').get(userId,companyKey(row.company),historyKey(row.title)));
   for(const best of ready){

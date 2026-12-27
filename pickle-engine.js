@@ -1,3 +1,4 @@
+import {pickleAshbyBoards, searchPickleAshby} from './pickle-ashby.js';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,7 @@ export const pickleUpstream = Object.freeze({
   license: 'AGPL-3.0-only', licenseUrl: `${repository}/blob/${revision}/LICENSE`
 });
 export const pickleEmployers = Object.freeze(
-  JSON.parse(readFileSync(new URL('./pickle-engine/boards.json', import.meta.url), 'utf8')).map(Object.freeze)
+  JSON.parse(readFileSync(new URL('./pickle-engine/boards.json', import.meta.url), 'utf8')).map(Object.freeze).concat(pickleAshbyBoards)
 );
 
 function previewError(status, message) {
@@ -23,7 +24,7 @@ const cache = new Map();
 let activeKey = '';
 let pending;
 
-async function searchBoard(board, query) {
+async function workdaySearch(board, query) {
   let output;
   try {
     output = await run('/usr/bin/python3', ['-I', '-B', enginePath, board.id, query], {
@@ -37,8 +38,12 @@ async function searchBoard(board, query) {
     throw previewError(502, detail || 'The public employer search is unavailable.');
   }
   const { jobs, total } = JSON.parse(output.stdout);
-  return { upstream: pickleUpstream, employers: pickleEmployers, employer: board.id,
-    query, jobs, total, fetchedAt: new Date().toISOString() };
+  return {source:{kind:'upstream-workday',name:'Pickle-Pixel Workday discovery',url:pickleUpstream.sourceUrl},jobs,total};
+}
+
+async function searchBoard(board,query){
+  const result=board.kind==='ashby'?await searchPickleAshby(board.id,query):await workdaySearch(board,query);
+  return {...result,upstream:pickleUpstream,employers:pickleEmployers,employer:board.id,query,fetchedAt:new Date().toISOString()};
 }
 
 export async function runPicklePreview({ employer = 'td', query = 'DevOps' } = {}) {

@@ -13,10 +13,18 @@ globalThis.ApplyPilotPickle = (() => {
     } catch { return null; }
   }
 
+  function requestMessage(error) {
+    if (/\bHTTP 429\b/i.test(error.message)) {
+      return 'This service is limiting requests. Wait a few minutes, then try again.';
+    }
+    if (error.status === 429) return 'Too many requests are running. Wait a moment, then try again.';
+    return error.message;
+  }
+
   function mount(panel, api, isCurrent) {
     const title = element('h1', 'Pickle');
     title.id = 'pickle-title';
-    const description = element('p', 'Search an employer’s Workday openings. Add a role to ApplyPilot when you want it screened.');
+    const description = element('p', 'Search an employer’s job openings. Add a role to ApplyPilot when you want it screened.');
     const form = element('form');
     const employerLabel = element('label', 'Employer'), employer = element('select');
     employer.name = 'employer'; employer.required = true;
@@ -28,6 +36,8 @@ globalThis.ApplyPilotPickle = (() => {
     form.append(employerLabel, queryLabel, search);
 
     const status = element('p'), results = element('ul'), source = element('small');
+    const resultSource = element('p');
+    resultSource.hidden = true;
     status.setAttribute('role', 'status'); results.setAttribute('aria-label', 'Matching openings');
     const retry = element('button', 'Reload employers');
     retry.type = 'button'; retry.hidden = true;
@@ -40,7 +50,7 @@ globalThis.ApplyPilotPickle = (() => {
     for (const button of [save, stop, reload]) button.type = 'button';
     stop.hidden = reload.hidden = true;
     daily.append(summary, element('p', 'ApplyPilot can search once a day and add new openings for screening.'), dailyInfo, save, stop, reload, dailyStatus);
-    panel.replaceChildren(title, description, form, daily, status, retry, results, source);
+    panel.replaceChildren(title, description, form, daily, status, retry, resultSource, results, source);
     panel.hidden = false;
 
     let searching = false, hasEmployers = false, imports = 0;
@@ -96,7 +106,7 @@ globalThis.ApplyPilotPickle = (() => {
         stop.hidden = true; reload.hidden = false;
         summary.textContent = 'Daily search';
         dailyInfo.textContent = '';
-        dailyStatus.textContent = 'Could not confirm the daily search settings. ' + error.message;
+        dailyStatus.textContent = 'Could not confirm the daily search settings. ' + requestMessage(error);
       } finally {
         scheduleBusy = false;
         if (isCurrent()) updateControls();
@@ -137,7 +147,7 @@ globalThis.ApplyPilotPickle = (() => {
         status.textContent = '';
       } catch (error) {
         if (!isCurrent()) return;
-        status.textContent = error.message; retry.hidden = false;
+        status.textContent = requestMessage(error); retry.hidden = false;
       } finally { if (isCurrent()) updateControls(); }
     }
 
@@ -163,7 +173,7 @@ globalThis.ApplyPilotPickle = (() => {
             status.textContent = (job.title || 'Opening') + ' · ' + action.textContent;
           } catch (error) {
             if (!isCurrent()) return;
-            action.disabled = false; action.textContent = 'Add to ApplyPilot'; status.textContent = error.message;
+            action.disabled = false; action.textContent = 'Add to ApplyPilot'; status.textContent = requestMessage(error);
           } finally { imports--; if (isCurrent()) updateControls(); }
         };
         item.append(action);
@@ -177,17 +187,20 @@ globalThis.ApplyPilotPickle = (() => {
       if (!hasEmployers || searching || imports || !isCurrent()) return;
       const searchCriteria = criteria();
       searching = true; updateControls(); results.replaceChildren();
+      resultSource.hidden = true; resultSource.textContent = '';
       status.textContent = 'Searching openings…';
       try {
         const data = await api('/pickle/preview', 'POST', searchCriteria);
         if (!isCurrent()) return;
         if (!Array.isArray(data.jobs)) throw Error('The preview did not return a list of openings.');
+        const name = typeof data.source?.name === 'string' ? data.source.name.trim() : '';
+        if (name) { resultSource.textContent = 'Source · ' + name; resultSource.hidden = false; }
         for (const job of data.jobs) results.append(opening(job, searchCriteria));
         const n = data.jobs.length;
         status.textContent = n === 0 ? 'No openings matched. Try another keyword or employer.'
           : Number.isInteger(data.total) && data.total > n ? 'Showing ' + n + ' of ' + data.total + ' openings.'
           : n + (n === 1 ? ' opening found.' : ' openings found.');
-      } catch (error) { if (isCurrent()) status.textContent = error.message; }
+      } catch (error) { if (isCurrent()) status.textContent = requestMessage(error); }
       finally { searching = false; if (isCurrent()) updateControls(); }
     };
     return Promise.all([loadEmployers(), requestSchedule()]);

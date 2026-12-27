@@ -33,11 +33,11 @@ test('loads defaults, searches on demand, and imports only explicit individual p
     calls.push([path,method,JSON.parse(JSON.stringify(payload??null))]);
     if(path==='/pickle/schedule') return off;
     if(method==='GET') return defaults;
-    if(path==='/pickle/preview') return {jobs,total:10};
+    if(path==='/pickle/preview') return {jobs,total:10,source:{name:'Ashby'}};
     return ++imports===1 ? {added:1,repeated:0} : {added:0,repeated:1};
   };
   await mount(panel,api,()=>true);
-  const [, ,form,,status,,results,sourceLink] = panel.children;
+  const [, ,form,,status,,resultSource,results,sourceLink] = panel.children;
   assert.deepEqual(calls,[['/pickle/preview','GET',null],['/pickle/schedule','GET',null]]);
   assert.equal(sourceLink.children[0].href,defaults.upstream.url);
   const [employer,query,search] = form.children;
@@ -48,6 +48,9 @@ test('loads defaults, searches on demand, and imports only explicit individual p
   query.children[0].value='  engineer  ';
   await form.onsubmit({preventDefault(){}});
   assert.equal(status.textContent,'Showing 3 of 10 openings.');
+  assert.equal(resultSource.hidden,false);
+  assert.equal(resultSource.textContent,'Source · Ashby');
+  assert.equal(sourceLink.children[0].href,defaults.upstream.url);
   assert.equal(calls.length,3);
   const [first,second,unsafe]=results.children;
   assert.equal(unsafe.children.length,1);
@@ -65,6 +68,26 @@ test('loads defaults, searches on demand, and imports only explicit individual p
   ]);
 });
 
+test('shows a plain-language retry message for rate limits and preserves other search errors',async()=>{
+  const {panel,mount}=fixture();
+  const failures=[
+    Object.assign(Error('The employer returned HTTP 429.'),{status:502}),
+    Object.assign(Error('Request failed.'),{status:429}),
+    Object.assign(Error('Choose an employer from the list.'),{status:400})
+  ];
+  const api=async(path,method)=>{
+    if(method==='POST')throw failures.shift();
+    return path==='/pickle/schedule'?off:defaults;
+  };
+  await mount(panel,api,()=>true);
+  const [,description,form,,status]=panel.children;
+  assert.doesNotMatch(description.textContent,/Workday/);
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  await submit();assert.match(status.textContent,/limiting requests.*try again/i);
+  await submit();assert.match(status.textContent,/too many requests.*try again/i);
+  await submit();assert.equal(status.textContent,'Choose an employer from the list.');
+});
+
 test('retries a failed catalog and ignores an outstanding search after signout',async()=>{
   const {panel,mount}=fixture();
   let catalogCalls=0, current=true;
@@ -76,7 +99,7 @@ test('retries a failed catalog and ignores an outstanding search after signout',
     return defaults;
   };
   await mount(panel,api,()=>current);
-  const [,,form,,status,retry,results]=panel.children;
+  const [,,form,,status,retry,,results]=panel.children;
   assert.equal(retry.hidden,false);
   assert.equal(form.children[2].disabled,true);
   await retry.onclick();

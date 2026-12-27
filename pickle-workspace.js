@@ -11,8 +11,8 @@ export function createPickleWorkspace({ employers, upstream, search, addOpening,
   const previews = new Map();
   const running = new Set();
   const options = employers.map(({ id, name }) => ({ key: id, name }));
-  const defaultEmployer = options.some(option => option.key === 'td') ? 'td' : options[0]?.key;
-  const defaultQuery = 'DevOps';
+  const defaultEmployer = options.find(option => option.key === 'docker')?.key ?? options[0]?.key;
+  const defaultQuery = defaultEmployer === 'docker' ? 'Infrastructure' : 'DevOps';
   const config = {
     employers: options, defaultEmployer, defaultQuery,
     upstream: { name: 'Pickle-Pixel/ApplyPilot', version: upstream.version, revision: upstream.revision, url: upstream.sourceUrl }

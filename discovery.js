@@ -183,6 +183,12 @@ async function broadListings(intent){
   return {batches,errors};
 }
 
+export async function publicAshbyPostings(token){
+  const data=await cachedJSON(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(token)}?includeCompensation=true`);
+  if(!Array.isArray(data.jobs))throw Error('Ashby returned an unrecognized listing.');
+  return data.jobs;
+}
+
 export async function listBoard(board,options={}){
   const u=new URL(board),token=decodeURIComponent(u.pathname.slice(1));
   if(u.hostname.includes('greenhouse.io')){
@@ -190,8 +196,8 @@ export async function listBoard(board,options={}){
     return (data.jobs||[]).map(j=>({title:j.title,company:token,location:j.location?.name,publishedAt:j.first_published,description:j.content,descriptionURL:Number.isInteger(j.id)?`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs/${j.id}?pay_transparency=true`:null,url:j.absolute_url}));
   }
   if(u.hostname==='jobs.ashbyhq.com'){
-    const data=await cachedJSON(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(token)}?includeCompensation=true`);
-    return (data.jobs||[]).filter(j=>options.includeUnlisted||j.isListed!==false).map(j=>ashbyPosting(j,token));
+    const jobs=await publicAshbyPostings(token);
+    return jobs.filter(j=>options.includeUnlisted||j.isListed!==false).map(j=>ashbyPosting(j,token));
   }
   const api=u.hostname==='jobs.eu.lever.co'?'https://api.eu.lever.co':'https://api.lever.co';
   const data=await cachedJSON(`${api}/v0/postings/${encodeURIComponent(token)}?mode=json&limit=500`);

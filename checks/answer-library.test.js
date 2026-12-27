@@ -38,3 +38,16 @@ test('Reuse is explicit, scoped answers stay private to job, corrections revoke 
 
 test('Confirmed ordinary memory is scoped, conflicts excluded and opt-out respected',()=>{const {db,j}=fixture();const p={id:'p',user_id:'u',answers_json:'{}'};try{captureAnswers(db,j,[{question:'University name',answer:'Example University'},{question:'Years of experience',answer:'10'},{question:'Are you authorized to work in Canada?',answer:'Yes'}]);assert.deepEqual({...reusableAnswers(db,p)},{});confirmLibrary(db,j);assert.equal(reusableAnswers(db,p)['University name'],'Example University');assert.equal(reusableAnswers(db,p)['Years of experience'],undefined);assert.equal(reusableAnswers(db,{...p,user_id:'other'})['University name'],undefined);const row=db.prepare("SELECT * FROM answer_history WHERE question='University name'").get();updateLibrary(db,'u',row.id,row.answer,false);assert.equal(reusableAnswers(db,p)['University name'],undefined);updateLibrary(db,'u',row.id,row.answer,true);captureAnswers(db,{...j,id:'j2'},[{question:'School',answer:'Different University'}]);confirmLibrary(db,{...j,id:'j2'});assert.equal(reusableAnswers(db,p)['University name'],undefined);assert.equal(reusableAnswers(db,p).School,undefined);}finally{db.close();}});
 
+
+test('a later employer receipt cannot undo an explicit no-reuse decision for ordinary fields',()=>{
+ const {db,j}=fixture();
+ try{
+  captureAnswers(db,j,[{question:'Phone',answer:'123'}]);
+  const entry=db.prepare('SELECT id FROM answer_history WHERE job_id=?').get(j.id);
+  updateLibrary(db,j.user_id,entry.id,'123',false);
+  confirmLibrary(db,j);
+  const saved=db.prepare('SELECT confirmed,reusable,reuse_reviewed FROM answer_history WHERE id=?').get(entry.id);
+  assert.deepEqual({...saved},{confirmed:1,reusable:0,reuse_reviewed:1});
+  assert.deepEqual(JSON.parse(db.prepare('SELECT answers_json FROM applicants WHERE id=?').get(j.applicant_id).answers_json),{});
+ }finally{db.close();}
+});

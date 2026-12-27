@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {canCapture,canReuse} from './answer-library.js';
 import {requestContinuation} from './continuation-queue.js';
 import {hasFactDraft} from './draft-provenance.js';
@@ -129,7 +129,18 @@ function writeAnswer(db,uid,jobId,question,value,{remember=false,expected,source
    if(!profile||!facts||typeof facts!=='object'||Array.isArray(facts))profileConflict=true;
    // Never silently replace a different saved fact; the answer library decides that.
    else if(String(facts[question]??'').trim()&&String(facts[question]).trim()!==value)profileConflict=true;
-   else{Object.defineProperty(facts,question,{value,enumerable:true,configurable:true,writable:true});db.prepare('UPDATE applicants SET answers_json=? WHERE id=? AND user_id=?').run(JSON.stringify(facts),job.applicant_id,uid);remembered=true;}
+   else{
+    Object.defineProperty(facts,question,{value,enumerable:true,configurable:true,writable:true});
+    db.prepare('UPDATE applicants SET answers_json=? WHERE id=? AND user_id=?').run(JSON.stringify(facts),job.applicant_id,uid);
+    // An explicit reuse decision belongs in the same reviewable history as a
+    // captured form answer. A remembered fact is not an employer receipt.
+    db.prepare(`INSERT INTO answer_history(id,user_id,applicant_id,job_id,question,answer,reusable,reuse_reviewed,updated_at)
+      VALUES(?,?,?,?,?,?,1,1,?) ON CONFLICT(job_id,question) DO UPDATE SET
+      answer=excluded.answer,reusable=1,reuse_reviewed=1,updated_at=excluded.updated_at,
+      confirmed=CASE WHEN answer_history.answer=excluded.answer THEN answer_history.confirmed ELSE 0 END`)
+      .run(randomUUID(),uid,job.applicant_id,job.id,question,value,at);
+    remembered=true;
+   }
   }
   db.prepare('INSERT INTO events(job_id,at,type,message) VALUES(?,?,?,?)').run(job.id,at,'answer_saved',source==='copied'?'Saved from Answers needed: the applicant chose to use the same typed answer for this application':remembered?'Saved from Answers needed and kept for future applications':'Saved from Answers needed for this application only');
   db.exec('COMMIT');

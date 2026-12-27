@@ -9,7 +9,8 @@ import {randomUUID} from 'node:crypto';
 const dir=mkdtempSync(join(tmpdir(),'applypilot-inbox-'));
 process.env.DATABASE_PATH=join(dir,'inbox.sqlite');
 const {db}=await import('./db.js');
-const {installLibrary}=await import('./answer-library.js');
+const {installLibrary,reusableAnswers,updateLibrary,confirmLibrary}=await import('./answer-library.js');
+const {automaticTextAnswer}=await import('./automatic-answer.js');
 const {installResearch}=await import('./google-research.js');
 const {installDrafts}=await import('./answer-drafts.js');
 const {installBatches}=await import('./application-batches.js');
@@ -174,4 +175,28 @@ test('one typed answer can be copied, by choice, to the other listed forms askin
  assert.equal(JSON.parse(db.prepare('SELECT answers_json FROM applicants WHERE id=?').get(person).answers_json)[STREET],undefined,'copies never become a profile fact');
  assert.match(db.prepare("SELECT message FROM events WHERE job_id=? AND type='answer_saved'").get(b).message,/chose to use the same typed answer/);
  assert.throws(()=>saveInboxAnswer(db,owner,a,{question:WORK,answer:'x',formKey:key(a),also:Array.from({length:21},(_,i)=>({id:'j'+i,formKey:'k'}))}),/up to 20/);
+});
+
+test('a remembered demonstration records its source job, replays an approved fact on another form, and can be revoked',async()=>{
+ const question='Years of Terraform experience',value='6';
+ const original=job({status:'needs_review',questions:[question]}),second=job({status:'needs_review',questions:[question]});
+ const save=saveInboxAnswer(db,uid,original,{question,answer:value,remember:true,formKey:keyOf(original)});
+ assert.equal(save.remembered,true);
+ const learned=db.prepare('SELECT * FROM answer_history WHERE job_id=? AND question=?').get(original,question);
+ assert.ok(learned,'the answer must be reviewable from its original employer form');
+ assert.equal(learned.user_id,uid);assert.equal(learned.applicant_id,profile);
+ assert.equal(learned.reuse_reviewed,1);assert.equal(learned.reusable,1);assert.equal(learned.confirmed,0);
+ const next=async()=>{
+  const applicant=db.prepare('SELECT * FROM applicants WHERE id=?').get(profile);
+  return automaticTextAnswer({db,profile:applicant,job:row(second),question,answers:reusableAnswers(db,applicant),applicationAnswers:{}});
+ };
+ assert.deepEqual(await next(),{answer:value,source:'saved'});
+ assert.deepEqual(JSON.parse(row(second).answers_json),{});
+ updateLibrary(db,uid,learned.id,value,false);
+ confirmLibrary(db,row(original));
+ assert.equal((await next()).answer,null);
+ const scoped='Please describe your interest in this role';
+ const local=job({status:'needs_review',questions:[scoped]});
+ saveInboxAnswer(db,uid,local,{question:scoped,answer:'Specific to this employer.',formKey:keyOf(local)});
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM answer_history WHERE job_id=?').get(local).n,0);
 });

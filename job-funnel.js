@@ -1,4 +1,4 @@
-import {listedAshbyApplicationUrl} from './hosted-listed-entry.js';
+import {listedAshbyApplicationUrl,listedLeverApplicationUrl} from './hosted-listed-entry.js';
 import {installCampaignAttribution,markCampaignContribution} from './campaign-attribution.js';
 import {batchPreferences} from './application-batches.js';
 import {currentSearchScope,scopeIntent} from './search-scope.js';
@@ -96,6 +96,7 @@ export async function processFunnel(db,{resolve=resolveFunnelPosting,limit=5,clo
    const url=safeFunnelURL(job.url),id=randomUUID(),at=clock();
    const entry=listedAshbyApplicationUrl(url,job.ashbyListedApplicationUrl,job.company);
    if(entry)metadata.ashbyListedApplicationUrl=entry;
+   if(Object.hasOwn(job,'leverListedApplicationUrl'))metadata.leverListedApplicationUrl=listedLeverApplicationUrl(url,job.leverListedApplicationUrl);
    const result=db.prepare("INSERT OR IGNORE INTO jobs(id,user_id,applicant_id,title,company,url,normalized_url,status,notes,created_at,updated_at,job_metadata_json,match_score,discovery_priority,metadata_attempt_at) VALUES(?,?,?,?,?,?,?,'saved',?,?,?,?,?,?,?)").run(id,item.user_id,p.id,String(job.title).slice(0,200),String(job.company).slice(0,200),url,url,'Added through bulk-link funnel',at,at,JSON.stringify(metadata),metadata.score,100-metadata.score,at);
    if(!result.changes){const previous=db.prepare('SELECT id,title,company FROM jobs WHERE applicant_id=? AND normalized_url=?').get(p.id,url);finish('duplicate','Employer application already tracked.',previous);continue;}
    db.prepare('INSERT INTO events(job_id,at,type,message) VALUES(?,?,?,?)').run(id,at,'saved','Verified job added from bulk-link funnel.');

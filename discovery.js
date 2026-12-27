@@ -1,3 +1,4 @@
+import {officialLeverEntry} from './hosted-listed-entry.js';
 import {runAutomaticSearchTick,pruneExpiredDiscoveryFeeds} from './discovery-schedule.js';
 export {DISCOVERY_BACKLOG} from './discovery-schedule.js';
 import {normalizeSearchScope,scopeIntent,searchPriority,currentSearchScope,searchScopeSignature} from './search-scope.js';
@@ -195,7 +196,7 @@ export async function listBoard(board,options={}){
   const api=u.hostname==='jobs.eu.lever.co'?'https://api.eu.lever.co':'https://api.lever.co';
   const data=await cachedJSON(`${api}/v0/postings/${encodeURIComponent(token)}?mode=json&limit=500`);
   if(!Array.isArray(data))throw Error('Job board response is invalid');
-  return data.map(j=>({title:j.text,company:token,salaryRange:j.salaryRange,salaryDescriptionPlain:j.salaryDescriptionPlain,publishedAt:j.createdAt?new Date(j.createdAt).toISOString():null,location:j.categories?.location||j.categories?.allLocations?.join(', '),description:[j.descriptionPlain,...(j.lists||[]).map(x=>x.text+' '+x.content),j.additionalPlain].join(' '),employmentType:j.categories?.commitment,remote:j.workplaceType==='remote',url:j.applyUrl||j.hostedUrl}));
+  return data.map(j=>{const entry=officialLeverEntry(j,board);return {title:j.text,company:token,salaryRange:j.salaryRange,salaryDescriptionPlain:j.salaryDescriptionPlain,publishedAt:j.createdAt?new Date(j.createdAt).toISOString():null,location:j.categories?.location||j.categories?.allLocations?.join(', '),description:[j.descriptionPlain,...(j.lists||[]).map(x=>x.text+' '+x.content),j.additionalPlain].join(' '),employmentType:j.categories?.commitment,remote:j.workplaceType==='remote',url:entry||j.hostedUrl||j.applyUrl,leverListedApplicationUrl:entry};});
 }
 
 const defaultBoards=['braze','cloudflare','canonical','gitlab','datadog','grafanalabs'].map(x=>'https://boards.greenhouse.io/'+x).concat('https://jobs.lever.co/newton');
@@ -227,7 +228,7 @@ export async function detailForJob(row){
  if(u.hostname==='jobs.lever.co'||u.hostname==='jobs.eu.lever.co'){
   const host=u.hostname==='jobs.eu.lever.co'?'https://api.eu.lever.co':'https://api.lever.co';
   const j=await cachedJSON(host+'/v0/postings/'+encodeURIComponent(parts[0])+'/'+parts[1],3600000);
-  return {title:j.text,company:row.company,url:row.url,location:j.categories?.location,employmentType:j.categories?.commitment,remote:j.workplaceType==='remote',description:[j.descriptionPlain,...(j.lists||[]).map(x=>x.content),j.additionalPlain].join(' '),salaryRange:j.salaryRange,salaryDescriptionPlain:j.salaryDescriptionPlain};
+  return {title:j.text,company:row.company,url:row.url,leverListedApplicationUrl:officialLeverEntry(j,row.url),location:j.categories?.location,employmentType:j.categories?.commitment,remote:j.workplaceType==='remote',description:[j.descriptionPlain,...(j.lists||[]).map(x=>x.content),j.additionalPlain].join(' '),salaryRange:j.salaryRange,salaryDescriptionPlain:j.salaryDescriptionPlain};
  }
  return undefined;
 }
@@ -235,14 +236,16 @@ function saveMetadata(id,metadata,listing){
  // Keep source attribution (how the job was found) across metadata refreshes.
  const previous=(()=>{try{return JSON.parse(db.prepare('SELECT job_metadata_json FROM jobs WHERE id=?').get(id)?.job_metadata_json||'{}');}catch{return {};}})();if(previous.foundVia&&!metadata.foundVia)metadata={...metadata,foundVia:previous.foundVia};
  if(previous.applicantWritingRequired===true)metadata={...metadata,applicantWritingRequired:true};
- // The native Ashby adapter validates employer, posting ID and the explicit application route.
- if(listing && Object.hasOwn(listing,'ashbyListedApplicationUrl'))metadata={...metadata,ashbyListedApplicationUrl:listing.ashbyListedApplicationUrl};
- else if(Object.hasOwn(previous,'ashbyListedApplicationUrl'))metadata={...metadata,ashbyListedApplicationUrl:previous.ashbyListedApplicationUrl};
+ // Retain native route evidence across unrelated refreshes. A native null explicitly clears a withdrawn or invalid route.
+ for(const key of ['ashbyListedApplicationUrl','leverListedApplicationUrl']){
+  if(listing && Object.hasOwn(listing,key))metadata[key]=listing[key];
+  else if(Object.hasOwn(previous,key))metadata[key]=previous[key];
+ }
  db.prepare('UPDATE jobs SET job_metadata_json=?,match_score=?,discovery_priority=?,metadata_attempt_at=? WHERE id=?').run(JSON.stringify(metadata),metadata.score||0,metadata.available!==false&&metadata.eligibility?.eligible?100-(metadata.score||0):1000,now(),id);
 }
 async function refreshTrackedJobs(userId,applicant,intent){
  const cutoff=new Date(Date.now()-15*60000).toISOString(),daily=new Date(Date.now()-86400000).toISOString(),signature=intent.scope?searchScopeSignature(intent.scope):null;
- const rows=db.prepare("SELECT * FROM jobs WHERE user_id=? AND applicant_id=? AND status NOT IN ('duplicate','archived') AND (metadata_attempt_at IS NULL OR metadata_attempt_at<?) AND (json_extract(job_metadata_json,'$.available')=0 OR json_extract(job_metadata_json,'$.checkedAt') IS NULL OR json_extract(job_metadata_json,'$.checkedAt')<? OR (? IS NOT NULL AND COALESCE(json_extract(job_metadata_json,'$.searchScopeSignature'),'')!=?)) ORDER BY CASE WHEN status IN ('saved','queued') THEN 0 ELSE 1 END,metadata_attempt_at,created_at DESC LIMIT 4").all(userId,applicant.id,cutoff,daily,signature,signature);
+ const rows=db.prepare("SELECT * FROM jobs WHERE user_id=? AND applicant_id=? AND status NOT IN ('duplicate','archived') AND (metadata_attempt_at IS NULL OR metadata_attempt_at<?) AND ((status='queued' AND attempts=0 AND local_attempt_at IS NULL AND challenge IS NULL AND (normalized_url LIKE 'https://jobs.lever.co/%' OR normalized_url LIKE 'https://jobs.eu.lever.co/%') AND json_type(job_metadata_json,'$.leverListedApplicationUrl') IS NULL) OR json_extract(job_metadata_json,'$.available')=0 OR json_extract(job_metadata_json,'$.checkedAt') IS NULL OR json_extract(job_metadata_json,'$.checkedAt')<? OR (? IS NOT NULL AND COALESCE(json_extract(job_metadata_json,'$.searchScopeSignature'),'')!=?)) ORDER BY CASE WHEN status IN ('saved','queued') THEN 0 ELSE 1 END,metadata_attempt_at,created_at DESC LIMIT 4").all(userId,applicant.id,cutoff,daily,signature,signature);
  let refreshed=0;const errors=[];
  await Promise.all(rows.map(async row=>{
   db.prepare('UPDATE jobs SET metadata_attempt_at=? WHERE id=?').run(now(),row.id);

@@ -113,8 +113,10 @@ export function approvedEmploymentAnswer(field,profile){
   if(!answer||answer.length>120)return null;
   // An earliest calendar date or conditional availability does not define a
   // duration after a future offer. Preserve any answer saved for this job.
-  if(kind==='offerTiming'&&exact===null&&clean(answer)!=='immediately')return null;
+  const immediate=/^(?:available )?immediately\.?$/i.test(answer);
+  if(kind==='offerTiming'&&exact===null&&!immediate)return null;
   if(field.type==='number'||field.type==='date'&&!/^\d{4}-\d{2}-\d{2}$/.test(answer))return null;
+  if(immediate&&answer.toLowerCase()!=='immediately')return {kind:'employment',answer,qualifiedAnswers:['Immediately']};
   return {kind:'employment',answer};
  }
  if(kind==='availability'){

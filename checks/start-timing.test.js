@@ -43,3 +43,17 @@ test('missing facts, conditions, units and different commitments cannot generate
  const explicit=applicant('Other','2027-04-01',{[afterOffer]:'Three weeks after receiving an offer'});
  assert.equal(hostedFieldAnswer({label:afterOffer,type:'text'},explicit).answer,'Three weeks after receiving an offer');
 });
+
+test('the stored phrase Available immediately works in both employer fields without losing its wording',async()=>{
+ const profile=applicant('ShyftLabs','Available immediately');
+ for(const field of [{label:afterOffer+'✱',type:'text'},{label:earliestStart,type:'textarea'}]){
+  assert.equal(hostedFieldAnswer(field,profile)?.answer,'Available immediately');
+  assert.deepEqual(await automaticTextAnswer({profile,job:{},question:field.label,answers:{}}),
+   {answer:'Available immediately',source:'saved'});
+ }
+ const options=[{label:'Immediately'},{label:'Two weeks'}];
+ assert.equal(hostedOptionChoice({label:'How soon could you start work?',type:'select'},options,profile),options[0]);
+ for(const unavailable of [undefined,'Not available immediately','Available immediately if clearance is approved','Available immediately after relocating','2027-04-01']){
+  assert.equal(hostedFieldAnswer({label:afterOffer,type:'text'},applicant('Other',unavailable)),null);
+ }
+});

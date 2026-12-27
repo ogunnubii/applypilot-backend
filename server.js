@@ -1,3 +1,4 @@
+import {jobRequiresApplicantWriting,parkApplicantWriting,applicantWritingMessage} from './applicant-writing.js';
 import {configureCampaignDiscovery} from './campaign-discovery.js';
 import {createHash} from 'node:crypto';
 import {resolvePendingAnswers} from './pending-answers.js';
@@ -448,7 +449,7 @@ if(localRoute){
   const bytes=await readFile(p.resume_path);if(bytes.length>limit)throw Error('Resume too large');
   const applicationAnswers=JSON.parse(j.answers_json||'{}');if(!p.google_research_consent)for(const [question,answer] of Object.entries(applicationAnswers))if(isResearchDraft(db,j.id,question,answer))delete applicationAnswers[question];
   const campaign=preparationCampaign(db,uid),member=preparationMember(db,j);
-  return send(res,200,{prepareSteps:!!(campaign?.enabled&&member&&member.campaign_id===campaign.id&&!member.excluded_at),autonomousSubmit:metadataFor(j).manualReview||globalThis.ApplyPilotPolicy.customApplication(j.url)?false:focusAllowsSubmit(db,j),job:{id:j.id,url:j.url,title:j.title,company:j.company,attempted:!!j.local_attempt_at,phase:j.local_phase},profile:{name:p.name,email:p.email,phone:p.phone,location:p.location},answers:{...reusableAnswers(db,p),...applicationAnswers},savedFactsAvailable:true,nativeBoard:nativeBoard(j.url),aiAssistance:(nativeBoard(j.url)?!!(p.gemini_facts_consent&&process.env.GEMINI_API_KEY):true)&&!!((p.google_research_consent||p.gemini_facts_consent)&&process.env.GEMINI_API_KEY||p.ai_consent&&process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL),applicationOnlyQuestions:db.prepare('SELECT question FROM research_drafts WHERE job_id=? UNION SELECT question FROM fact_drafts WHERE job_id=?').all(j.id,j.id).map(row=>row.question),excludeFrench:excludesFrench(db,uid),resume:{name:'resume'+extname(p.resume_path),bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')}});
+  return send(res,200,{prepareSteps:!!(campaign?.enabled&&member&&member.campaign_id===campaign.id&&!member.excluded_at),autonomousSubmit:metadataFor(j).manualReview||globalThis.ApplyPilotPolicy.customApplication(j.url)?false:focusAllowsSubmit(db,j),job:{id:j.id,url:j.url,title:j.title,company:j.company,attempted:!!j.local_attempt_at,phase:j.local_phase,applicantWritingRequired:jobRequiresApplicantWriting(j)},profile:{name:p.name,email:p.email,phone:p.phone,location:p.location},answers:{...reusableAnswers(db,p),...applicationAnswers},savedFactsAvailable:true,nativeBoard:nativeBoard(j.url),aiAssistance:(nativeBoard(j.url)?!!(p.gemini_facts_consent&&process.env.GEMINI_API_KEY):true)&&!!((p.google_research_consent||p.gemini_facts_consent)&&process.env.GEMINI_API_KEY||p.ai_consent&&process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL),applicationOnlyQuestions:db.prepare('SELECT question FROM research_drafts WHERE job_id=? UNION SELECT question FROM fact_drafts WHERE job_id=?').all(j.id,j.id).map(row=>row.question),excludeFrench:excludesFrench(db,uid),resume:{name:'resume'+extname(p.resume_path),bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')}});
  }
  if(action==='cover-letter'&&req.method==='POST'){
   const x=JSON.parse(await body(req));
@@ -530,6 +531,7 @@ if(localRoute){
   if(applicationLimit(message)){recordEmployerLimit(db,uid,j.id,message,{source:'Employer page reported by browser helper'});return send(res,200,{ok:true,held:true});}
   const held=employerHold(db,j);if(held)return send(res,409,{error:held.message});
    if(j.local_attempt_at)return send(res,200,{ok:true,awaitingReceipt:true});
+   if(x.blocked===true&&message===applicantWritingMessage){parkApplicantWriting(db,j);return send(res,200,{ok:true,applicantWritingRequired:true});}
    if(x.blocked===true&&!j.local_attempt_at&&!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='assistance_boundary'").get(j.id))event(j.id,'assistance_boundary','The employer form paused for review; completion may need applicant assistance.');
   const previous=db.prepare("SELECT message FROM events WHERE job_id=? AND type='local_browser' ORDER BY id DESC LIMIT 1").get(j.id)?.message;
   // Persist the exact blocker (message, fields, step, page) with a repeat count,

@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {jobRequiresApplicantWriting,parkApplicantWriting} from './applicant-writing.js';
 import {automaticTextAnswer} from './automatic-answer.js';
 import {hostedFieldAnswer,hostedFieldKind} from './hosted-form.js';
 import {reusableAnswers} from './answer-library.js';
@@ -15,6 +16,7 @@ function waiting(db,id){
  if(!j||!['paused','needs_review','local_browser'].includes(j.status)||j.status==='local_browser'&&j.local_phase!=='blocked'||j.local_attempt_at||j.confirmation||j.handoff_available||['verifying','uncertain','submitted'].includes(j.local_phase))return null;
  if(!['Missing answers','Sensitive action','Worker error','Local browser','Required custom form control requires review','Unfamiliar form'].includes(j.challenge))return null;
  if(db.prepare("SELECT 1 FROM events WHERE job_id=? AND type IN ('submission_started','automatic_submission','manual_submission','applicant_reported_submission','submitted','manual_confirmation')").get(id)||db.prepare('SELECT 1 FROM autonomous_attempts WHERE job_id=?').get(id))return null;
+ if(jobRequiresApplicantWriting(j)){parkApplicantWriting(db,j);return null;}
  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='answer_save_state'").get()&&db.prepare('SELECT 1 FROM answer_save_state WHERE job_id=? AND editing=1').get(id))return null;
  return j;
 }

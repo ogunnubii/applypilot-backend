@@ -283,7 +283,13 @@ function formProgress(){
  const fields=controls(),groups=new Map(),forms=[...document.forms];for(const e of fields.filter(isRequired)){const key=e.type==='radio'&&e.name?'radio:'+forms.indexOf(e.form)+':'+e.name:controlRole(e)==='radio'?roleRadioGroup(e)[0]:e;groups.set(key,(groups.get(key)||false)||controlComplete(e,fields));}
  return {required:groups.size,filled:[...groups.values()].filter(Boolean).length};
 }
+let applicantWritingHold=false;
+function writingHandoff(){
+ if(!applicantWritingHold)applicantWritingHold=!!packet?.job?.applicantWritingRequired||P.applicantWritingRequired(bodyText());
+ return applicantWritingHold;
+}
 function review(){
+ if(writingHandoff())return {fields:[],reason:P.applicantWritingMessage};
  const fields=controls(),required=fields.filter(isRequired),captcha=[...document.querySelectorAll('iframe[src*="captcha"],iframe[title*="challenge" i],.g-recaptcha,.h-captcha,[data-sitekey]')].some(visible);
  const login=fields.some(e=>e.type==='password'||e.autocomplete==='one-time-code'||/\b(verification code|authentication code|one.time code)\b/i.test(label(e)));
  const sensitive=required.some(protectedField),custom=required.some(e=>['combobox','checkbox','radio'].includes(controlRole(e))&&!controlComplete(e,fields));
@@ -385,6 +391,7 @@ async function fillWithFacts(){
  if(packet.excludeFrench&&P.frenchApplication({title:packet.job.title,language:document.documentElement.lang,required_fields_json:JSON.stringify(controls().map(label))})){stopped=true;clearInterval(timer);note.textContent='French-language application excluded by your preference.';await send('progress',{blocked:true,fields:controls().map(label),formLanguage:'fr',message:note.textContent});return 0;}
  let previous='',stable=0;
  for(let pass=0;pass<6;pass++){
+  if(writingHandoff()){await report(P.applicantWritingMessage);return total;}
   if(attempted&&(!packet.autofillOnly||receipt()))break;
   let filled=await fillPass();total+=filled;
   const prepared=await prepareMissingAnswers();

@@ -94,7 +94,15 @@
     u.searchParams.sort(); return u.toString();
   }
   function sameApplication(a,b) { try { return supported(a) && supported(b) && identity(a) === identity(b); } catch { return false; } }
-  const submissionDeclaration = value => /\bby\s+(?:clicking|selecting|pressing|submitting|sending|completing)[\s\S]{0,240}?\b(?:agree|accept|certify|attest|consent|acknowledge|declare|authorize|waive)\b/i.test(String(value));
+  const applicantWritingMessage = 'This employer requires applicant-written responses. Complete this application yourself on the employer form.';
+  function applicantWritingRequired(value) {
+    const text = String(value || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    return /\bduring this application process[,]? I agree to use only my own words\b/i.test(text)
+      || /\b(?:AI(?:[- ]generated)?|artificial intelligence)\s+(?:or other generated content\s+)?will disqualify (?:my|your|the) application\b/i.test(text)
+      || /\b(?:do not|must not|may not)\s+use\s+(?:generative\s+)?(?:AI|artificial intelligence|ChatGPT)(?:\s+tools?)?\s+to\s+(?:write|generate|draft|complete)\s+(?:any\s+of\s+)?(?:your|the|these)\s+(?:application|written (?:answers|responses))\b/i.test(text)
+      || /\b(?:all (?:your |written )?(?:application )?(?:answers|responses)|your application (?:answers|responses))\s+must be (?:written\s+)?(?:entirely\s+)?in your own words\b/i.test(text);
+  }
+  const submissionDeclaration = value => applicantWritingRequired(value) || /\bby\s+(?:clicking|selecting|pressing|submitting|sending|completing)[\s\S]{0,240}?\b(?:agree|accept|certify|attest|consent|acknowledge|declare|authorize|waive)\b/i.test(String(value));
   const sensitive = value => /\b(certify|certification of accuracy|attest|perjury|legally binding|AI policy|arbitrat(?:ion|e)|waive|waiver|agree that|electronic signature|e-signature|signature|agree to|accept the terms|terms and conditions|acknowledge|declare that|accurate and complete|consent|criminal|convictions|authorize.*(?:background|credit)|payment|application fee|pay now|purchase|checkout|credit card|card number|cardholder|bank account|social security|national insurance|passport number|ssn)\b/i.test(String(value));
   const receipt = value => {
     const text=String(value);
@@ -264,5 +272,5 @@ function frenchApplication(job={}){
  return signals.filter(s=>text.includes(s)).length>=2;
 }
 
-  globalThis.ApplyPilotPolicy = Object.freeze({nativeBoard,nativeJobId,nativeContinuation,continuationOf,boundApplication,nativeBlocker,nativeAlreadyApplied,nativeReceiptMatches,customApplication,submissionDeclaration,greenhouseIdentity,trustedFrame,frenchApplication,needsInput,attentionOrder,employerPageIssue,domains,normalize,supported,identity,sameApplication,sensitive,receipt,savedAnswer,savedOptionSelections,fieldKind,knownAnswer,optionMatches});
+  globalThis.ApplyPilotPolicy = Object.freeze({nativeBoard,nativeJobId,nativeContinuation,continuationOf,boundApplication,nativeBlocker,nativeAlreadyApplied,nativeReceiptMatches,customApplication,applicantWritingMessage,applicantWritingRequired,submissionDeclaration,greenhouseIdentity,trustedFrame,frenchApplication,needsInput,attentionOrder,employerPageIssue,domains,normalize,supported,identity,sameApplication,sensitive,receipt,savedAnswer,savedOptionSelections,fieldKind,knownAnswer,optionMatches});
 })();

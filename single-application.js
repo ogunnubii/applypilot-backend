@@ -202,6 +202,7 @@ function selectFocusedJob(db,userId){
  if(next?.status==='saved')db.prepare("UPDATE jobs SET status='queued',updated_at=? WHERE id=? AND status='saved' AND attempts=0 AND local_attempt_at IS NULL AND handoff_available=0").run(now(),next.id);
 }
 export function ensureFocusedJob(db,userId){
+ if(!db.prepare('SELECT 1 FROM work_focus WHERE user_id=? AND enabled=1').get(userId))return focusSnapshot(db,userId);
  db.exec('BEGIN IMMEDIATE');
  try{selectFocusedJob(db,userId);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
  return focusSnapshot(db,userId);

@@ -110,11 +110,18 @@ export function payFloor(result,job,scope){
  return {...result,payFloor:{minimumAnnualCAD:floor,status:'met',annualMax:best}};
 }
 function scopedWorkEligibilityBase(job,scope){
+ const text=String(job.description||'').replace(/<[^>]*>/g,' ');
+ const foreignAuthorization=/\b(?:must|need to|required to)\s+(?:already\s+)?(?:be\s+)?(?:legally\s+)?(?:authorized|eligible)\s+to\s+work\s+in\s+(?:the\s+)?(?:US|USA|U\.S\.?|United States|UK|United Kingdom)(?=\W|$)|\b(?:US|United States)\s+work\s+authorization\s+(?:is\s+)?required/i.test(text);
+ if(foreignAuthorization)return {eligible:false,restriction:'foreign-work-authorization',reason:'Posting requires foreign work authorization; Canadian authorization is insufficient'};
+ // A sponsored role can still require applicants to be resident before applying.
+ // Leave an explicitly offered Canadian location available.
+ const foreignResidence=/\b(?:only\s+(?:applicants|candidates)\s+(?:currently\s+)?(?:residing|living|located|based)|(?:must|need to)\s+(?:currently\s+)?(?:reside|live))\s+(?:in|within)\s+(?:the\s+)?(?:United States(?: of America)?|USA?|U\.S\.(?:A\.)?|United Kingdom|UK)(?=\W|$)(?!\s*(?:[,/]|or\b|and\b)\s*(?:in\s+)?Canada\b)/i;
+ if(foreignResidence.test(text))return {eligible:false,restriction:'foreign-residence',reason:'Posting requires applicants to reside outside Canada'};
  const abroad=foreignSponsorshipEligibility(job,scope);if(abroad)return abroad;
  const contradiction=(job.remote===true||/\bremote\b/i.test(String(job.location||'')))?remoteContradiction(job):'';
  if(contradiction&&!scopeLocationAllowed(job,scope))return {eligible:false,reason:'Listed as remote, but '+contradiction.charAt(0).toLowerCase()+contradiction.slice(1)};
  if(!scopeLocationAllowed(job,scope))return {eligible:false,reason:'Posting is outside the configured on-site and remote locations'};
- const location=String(job.location||''),text=String(job.description||'').replace(/<[^>]*>/g,' ');
+ const location=String(job.location||'');
  const remote=isScopeRemote(job);
  if(!text.trim())return {eligible:false,reason:'Employer description is required to verify work eligibility'};
  const canada=ontarioLocation(location)||/\bcanada\b/i.test(location);
@@ -124,8 +131,6 @@ function scopedWorkEligibilityBase(job,scope){
  const namedForeignRegion=/\b(?:DACH|EMEA|APAC|Europe|European Union|Germany|Deutschland|Austria|Switzerland|United Kingdom|United States|USA|USEAST|USWEST|UK|France|Spain|Italy|Netherlands|Ireland|Poland|Portugal|India|Australia|New Zealand|Singapore|Japan|Brazil|Mexico|London|Berlin|Paris|Bangalore|Bengaluru|New York|San Francisco)\b/i.test(location);
  if(remote&&!canada&&namedForeignRegion&&!/\b(?:worldwide|anywhere|global)\b/i.test(location))return {eligible:false,reason:'The role lists locations outside Canada; a general worldwide-remote statement is insufficient'};
  const restriction=/\banywhere\s+in\s+(?:the\s+)?(?:US|USA|United States|UK|United Kingdom|Europe)\b|\b(?:US|USA|United States|UK|EU|Europe)[ -]only\b|\b(?:must|need to)\s+(?:be\s+)?(?:based|reside|located|live)\s+in\s+(?!Canada\b)|\b(?:only|restricted to|limited to)\s+(?:the\s+)?(?:US|USA|United States|UK|EU|Europe)\b|\b(?:excluding|except|not available in)\s+Canada\b/i.test(location+' '+text);
- const foreignAuthorization=/\b(?:must|need to|required to)\s+(?:already\s+)?(?:be\s+)?(?:legally\s+)?(?:authorized|eligible)\s+to\s+work\s+in\s+(?:the\s+)?(?:US|USA|U\.S\.?|United States|UK|United Kingdom)(?=\W|$)|\b(?:US|United States)\s+work\s+authorization\s+(?:is\s+)?required/i.test(text);
- if(foreignAuthorization)return {eligible:false,restriction:'foreign-work-authorization',reason:'Posting requires foreign work authorization; Canadian authorization is insufficient'};
  if(restriction||remote&&!canada&&!global)return {eligible:false,reason:'Remote posting does not establish permission to work from Canada'};
  if(!scope.authorizedCountries.includes('canada'))return {eligible:false,reason:'Canadian work authorization has not been explicitly configured; applicant review required'};
  const sponsorshipAvailable=/\b(?:we (?:offer|provide|support) (?:work )?visa sponsorship|visa sponsorship (?:is )?(?:available|provided|offered|supported))\b/i.test(text)&&! /\b(?:no|without) (?:visa )?sponsorship|sponsorship (?:is )?(?:not|unavailable)|(?:cannot|will not|do not) sponsor/i.test(text)&&! /sponsorship[^.!?]{0,40}\b(?:Germany|France|United States|UK|United Kingdom|Australia|India)\b/i.test(text);

@@ -15,6 +15,8 @@ function questionKind(value){
  if(/^are you (?:legally )?authori[sz]ed to work in canada without restrictions?$/.test(q))return 'canadaUnrestricted';
  if(/^will you now or in the future require (?:visa )?sponsorship (?:to work (?:in|within) canada|in order to begin or continue employment in (?:the )?canada)$/.test(q))return 'sponsorship';
  if(/^(?:when (?:can|could) you start(?: a new role| work| employment)?|(?:what is your )?(?:earliest start date|availability to start|available to start|notice period))$/.test(q))return 'availability';
+ if(/^will you be legally authori[sz]ed to work in the country in which you will be based for this role by your anticipated employment start date$/.test(q))return 'authorizationByStart';
+ if(/^will you require employer sponsorship for a visa or work authori[sz]ation,? either now or in the future$/.test(q))return 'sponsorshipNowOrFuture';
  const foreign='(?:the )?(?:united states(?: of america)?|u\\.?s\\.?a?\\.?|usa|united kingdom|uk|germany|ireland|netherlands|the netherlands|france|australia|singapore|japan|sweden|denmark|switzerland|spain|portugal|poland|new zealand|united arab emirates|uae)';
  if(new RegExp('^are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work in '+foreign+'$').test(q))return 'foreignAuthorizationNamed';
  if(new RegExp('^(?:will you now or in the future|do you(?: now or in the future)?) require (?:visa )?sponsorship(?: for (?:an? )?(?:employment )?visa(?: status)?)?(?: (?:to work )?in '+foreign+')$').test(q))return 'foreignSponsorshipNamed';
@@ -62,6 +64,15 @@ export function approvedEmploymentAnswer(field,profile){
  const entries=Object.entries(context.application||{}).filter(([q])=>clean(q)===clean(question));
  if(new Set(entries.map(([,a])=>clean(a))).size>1)return null;
  const exact=entries.length?String(entries[0][1]).trim():null;
+ if(kind==='authorizationByStart'||kind==='sponsorshipNowOrFuture'){
+  if(!context.canada)return null;
+  const byStart=kind==='authorizationByStart';
+  const answer=yesNo(exact??context.facts[byStart?EMPLOYMENT_KEYS.canadaAuthorization:EMPLOYMENT_KEYS.canadaSponsorship]);
+  // Current permission meets a by-start requirement. Lacking it today does
+  // not establish whether the applicant will gain it before starting.
+  if(!answer||byStart&&!exact&&answer==='No')return null;
+  return {kind:'employment',answer};
+ }
  if(kind==='canadaAnyEmployer'||kind==='canadaUnrestricted'){
   if(!context.canada)return null;
   if(exact)return yesNo(exact)?{kind:'employment',answer:yesNo(exact)}:null;

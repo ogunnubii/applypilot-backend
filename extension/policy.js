@@ -103,7 +103,7 @@
       || /\b(?:all (?:your |written )?(?:application )?(?:answers|responses)|your application (?:answers|responses))\s+must be (?:written\s+)?(?:entirely\s+)?in your own words\b/i.test(text);
   }
   const submissionDeclaration = value => applicantWritingRequired(value) || /\bby\s+(?:clicking|selecting|pressing|submitting|sending|completing)[\s\S]{0,240}?\b(?:agree|accept|certify|attest|consent|acknowledge|declare|authorize|waive)\b/i.test(String(value));
-  const sensitive = value => /\b(certify|certification of accuracy|attest|perjury|legally binding|AI policy|arbitrat(?:ion|e)|waive|waiver|agree that|electronic signature|e-signature|signature|agree to|accept the terms|terms and conditions|acknowledge|declare that|accurate and complete|consent|criminal|convictions|authorize.*(?:background|credit)|payment|application fee|pay now|purchase|checkout|credit card|card number|cardholder|bank account|social security|national insurance|passport number|ssn)\b/i.test(String(value));
+  const sensitive = value => /\b(certify|certification of accuracy|attest|perjury|legally binding|AI policy|arbitrat(?:ion|e)|waive|waiver|agree that|electronic signature|e-signature|signature|agree to|accept the terms|terms and conditions|acknowledge|declare that|accurate and complete|consent|criminal|convictions|authorize.*(?:background|credit)|payment|application fee|pay now|purchase|checkout|credit card|card number|cardholder|bank account|social security|national insurance|passport (?:number|country)|country of (?:your )?passport|ssn)\b/i.test(String(value));
   const receipt = value => {
     const text=String(value);
     // Match affirmative receipt sentences, not a substring inside a failure,

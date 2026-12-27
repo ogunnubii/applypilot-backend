@@ -159,3 +159,38 @@ test('confirmed over-18 fact fills exact age thresholds and never expands into d
  assert.equal(hostedOptionChoice({label:'Are you over 18?'},options,conflicting),null);
  assert.equal(hostedOptionChoice({label:'Are you over 18?'},options,profile('Global',{'Professional background':'I have 20 years of work experience.','Are you over 18?':'Yes'})),null);
 });
+
+test('anticipated-start authorization and future sponsorship use independent Canada-scoped facts',()=>{
+ const start='Will you be legally authorized to work in the country in which you will be based for this role by your anticipated employment start date?';
+ const sponsorship='Will you require employer sponsorship for a visa or work authorization, either now or in the future?';
+ const canada='Toronto, Canada';
+ const permitOnly=profile(canada,{[K.canadaAuthorization]:'Yes',Country:'Canada'});
+ assert.equal(hostedFieldAnswer({label:start},permitOnly)?.answer,'Yes');
+ assert.equal(hostedOptionChoice({label:start},options,permitOnly)?.value,'yes');
+ assert.equal(hostedOptionChoice({label:sponsorship},options,permitOnly),null);
+ const sponsorOnly=profile(canada,{[K.canadaSponsorship]:'No'});
+ assert.equal(approvedHostedRadioIndex(options.map(o=>({...o,question:sponsorship})),{},sponsorOnly),1);
+ assert.equal(hostedFieldAnswer({label:start},sponsorOnly),null);
+ assert.equal(hostedFieldAnswer({label:start},profile(canada,{[K.canadaAuthorization]:'No'})),null);
+ assert.equal(hostedFieldAnswer({label:start},profile(canada,{}, {[start]:'No'}))?.answer,'No');
+ for(const label of [start,sponsorship]){
+  assert.equal(hostedOptionChoice({label},options,profile(canada,{})),null);
+  assert.equal(hostedOptionChoice({label},options,profile('Canada / US')),null);
+  assert.equal(hostedOptionChoice({label},options,profile('United States',{[K.foreignAuthorization]:'Yes',[K.foreignSponsorship]:'No'})),null);
+  assert.equal(hostedOptionChoice({label,description:'I certify this answer'},options,profile(canada)),null);
+ }
+});
+
+test('residence, passport country and adult declarations remain distinct on hosted form controls',()=>{
+ const canada={Country:'Canada'},p=profile('Toronto, Canada',canada),countries=[{label:'Canada',value:'CA'}];
+ const residence={label:'Country of Residence',type:'combobox',name:'country',autocomplete:'country-name'};
+ assert.equal(hostedFieldAnswer(residence,p,canada)?.answer,'Canada');
+ assert.equal(hostedOptionChoice(residence,countries,p,canada)?.value,'CA');
+ const passport={...residence,label:'Passport Country'};
+ assert.equal(hostedFieldAnswer(passport,p,canada),null);
+ assert.equal(hostedOptionChoice(passport,countries,p,canada),null);
+ assert.equal(hostedOptionChoice({label:'Are you over the age of 18?'},options,p),null);
+ const adult=profile('Toronto, Canada',{[K.over18]:'Yes'});
+ assert.equal(hostedOptionChoice({label:'Are you over the age of 18?'},options,adult)?.value,'yes');
+ assert.equal(hostedOptionChoice({label:'I certify that I am over the age of 18'},options,adult),null);
+});

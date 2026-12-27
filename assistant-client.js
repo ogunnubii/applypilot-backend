@@ -118,12 +118,32 @@ async function importControl(){
    status.textContent=[r.applicant?(r.created?'New local profile created — confirm consent and add your resume.':'Profile updated: '+r.updatedFields.length+' fields, '+r.answersAdded+' answers added.'):'',h?h.added+' past applications added, '+h.updated+' merged, '+h.blocked+' queued repeats blocked'+(h.active.length?', '+h.active.length+' active applications need your review':'')+'.':'',r.answerConflicts.length?r.answerConflicts.length+' imported values differed from saved ones and were not used.':''].filter(Boolean).join(' ');}
   catch(e){status.textContent=e instanceof SyntaxError?'That file is not valid JSON.':e.message;}finally{input.disabled=false;input.value='';}};
 }
-let refreshRevision=0,lastRevealedJobHash='';
-async function refresh(force=false){
- if(busy||activeHandoff)return;
- const revision=++refreshRevision;
+let refreshRevision=0,lastRevealedJobHash='',activeRefresh=null;
+function refresh(force=false){
+ if(!token||busy||activeHandoff)return Promise.resolve();
+ const session=token;
+ if(activeRefresh?.session===session){
+  if(force&&!activeRefresh.followup){
+   // A mutation requires a snapshot taken after it. All pending actions share
+   // one follow-up, while ordinary timer ticks join the current request.
+   refreshRevision++;
+   const next=()=>token===session?refresh(true):undefined;
+   activeRefresh.followup=activeRefresh.promise.then(next,next);
+  }
+  return activeRefresh.followup||activeRefresh.promise;
+ }
+ const request={session},revision=++refreshRevision;
+ activeRefresh=request;
+ request.promise=renderRefresh(force,session,revision).catch(error=>{
+  if(token===session&&revision===refreshRevision)throw error;
+ }).finally(()=>{
+  if(activeRefresh===request)activeRefresh=null;
+ });
+ return request.promise;
+}
+async function renderRefresh(force,session,revision){
  const [{jobs,deferred=[],focus={},batch={},preparation={},automatic={}},health,history,operations,activity,continuations,pipeline,employerLimits]=await Promise.all([api('/jobs'),api('/status'),api('/application-history'),api('/operations').catch(()=>null),api('/activity').catch(()=>null),api('/continuations').catch(()=>null),api('/pipeline').catch(()=>null),api('/employer-limits').catch(()=>null)]);
- if(revision!==refreshRevision)return;
+ if(session!==token||revision!==refreshRevision)return;
  const waiting=new Map((continuations?.requests||[]).map(r=>[r.job_id,r]));
  for(const job of jobs)job.continuation=waiting.get(job.id);
  const evidence=new Map((operations?.applications||[]).map(j=>[j.id,j]));
@@ -356,9 +376,10 @@ $('#logout').onclick=async()=>{
  refreshRevision++;clearSession();token='';$('#workspace').hidden=true;$('#logout').hidden=true;$('#account-email').textContent='';$('#login').hidden=false;location.reload();
 };
 async function restoreAuthenticatedWorkspace(){
- if(!token)return;
- try{const data=await api('/me');if(data.user?.email)$('#account-email').textContent=data.user.email;await refresh(true);}
- catch(error){if(error.status===401){clearSession();token='';$('#login').hidden=false;$('#workspace').hidden=true;$('#logout').hidden=true;$('#notice').textContent='Your session expired. Sign in again to continue.';}else $('#notice').textContent='Could not verify your session. Refresh to try again. '+error.message;}
+ const session=token;
+ if(!session)return;
+ try{const data=await api('/me');if(session!==token)return;if(data.user?.email)$('#account-email').textContent=data.user.email;await refresh(true);}
+ catch(error){if(session!==token)return;if(error.status===401){clearSession();token='';$('#login').hidden=false;$('#workspace').hidden=true;$('#logout').hidden=true;$('#notice').textContent='Your session expired. Sign in again to continue.';}else $('#notice').textContent='Could not verify your session. Refresh to try again. '+error.message;}
 }
 for(const a of document.querySelectorAll('[data-profile-link]'))a.href=(location.hostname.endsWith('.netlify.app')||location.hostname.endsWith('.pages.dev'))?'/setup.html':'/setup';
 let activeHandoff=null,remoteBusy=false,remoteTimer=null,currentFilter='pending';

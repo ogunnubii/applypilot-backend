@@ -479,3 +479,34 @@ test('local and imported evidence for the same email count once and a bounce sup
   f.db.close();
  }
 });
+
+test('explicit preparation recovery after exhaustion requires a closed unattempted form in the current eligible batch',()=>{
+ const markers=['exhausted','unclosed','ambiguous-click','attempt','slot','live-form','verification','employer-hold','own-writing','stopped'];
+ for(const marker of markers){
+  const f=fixture();
+  try{
+   f.add('j');f.start();
+   failBeforeSubmit(f,{
+    closed:marker!=='unclosed',
+    message:marker==='ambiguous-click'?"Worker stopped: locator.click: Timeout 15000ms exceeded.\n - waiting for getByRole('button', { name: 'Submit' })":preparationTimeouts[0]
+   });
+   f.db.exec("INSERT INTO automatic_preparation_recovery VALUES('j',2,NULL,0);UPDATE automatic_members SET outcome='blocked',reason='Automatic recovery exhausted: two preparation retries used; other jobs continue.'");
+   if(marker==='attempt')f.db.exec("INSERT INTO events VALUES('j','2026','submission_started','Possible attempt')");
+   if(marker==='slot')f.db.exec("INSERT INTO automatic_submission_slots(campaign_id,job_id) SELECT id,'j' FROM automatic_campaigns");
+   if(marker==='live-form')f.db.exec("UPDATE jobs SET handoff_available=1");
+   if(marker==='verification')f.db.exec("UPDATE jobs SET challenge='Human verification required'");
+   if(marker==='employer-hold')f.db.exec("INSERT INTO employer_limits VALUES('u','p','lever:j','9999','Employer hold')");
+   if(marker==='own-writing')f.db.exec("UPDATE jobs SET job_metadata_json=json_set(job_metadata_json,'$.applicantWritingRequired',json('true'))");
+   if(marker==='stopped')stopAutomaticCampaign(f.db,'u');
+   const member=automaticSnapshot(f.db,'u').members[0];
+   assert.equal(member.can_resume_preparation===true,marker==='exhausted',marker);
+   if(marker==='exhausted'){
+    assert.match(member.reason,/exhausted/);
+    assert.deepEqual(recoverAutomaticPreparation(f.db,'u','j'),{ok:true});
+    assert.equal(f.get('j').status,'queued');
+    assert.equal(f.db.prepare('SELECT retries FROM automatic_preparation_recovery').get().retries,2);
+    assert.equal(f.db.prepare('SELECT count(*) n FROM autonomous_attempts').get().n,0);
+   }else assert.throws(()=>recoverAutomaticPreparation(f.db,'u','j'),undefined,marker);
+  }finally{f.db.close();}
+ }
+});

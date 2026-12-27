@@ -10,6 +10,7 @@ import {freshNativeAssessment} from './native-posting.js';
 import {externalPreparationProblem} from './preparation-handoff.js';
 import {sameApplication} from './application-dedup.js';
 import {operationSnapshot} from './operation-evidence.js';
+import {jobRequiresApplicantWriting,applicantWritingMessage} from './applicant-writing.js';
 
 export function installAutomaticCampaign(db){
  const standalone=!db.isTransaction;
@@ -187,16 +188,26 @@ export function stopAutomaticCampaign(db,uid){db.prepare('UPDATE automatic_campa
 // Explicit recovery is limited to a current-batch form that never reached
 // submission. Keep the same job/member and record assistance; a changed label
 // or challenge can never erase a durable attempt or employer receipt.
+function explicitRecoveryProblem(db,c,j,m){
+ if(!c?.enabled||!m||m.campaign_id!==c.id||m.batch_number!==c.current_batch||m.outcome!=='blocked')return 'Only a blocked form in the active batch can resume.';
+ if(!j||!['paused','needs_review','queued'].includes(j.status))return 'Only a parked form can resume; a running application cannot restart.';
+ if(j.local_owner||j.handoff_available||j.confirmation||submissionStarted(db,j)||db.prepare('SELECT 1 FROM automatic_submission_slots WHERE job_id=? LIMIT 1').get(j.id))return 'An existing browser or possible submission is protected from restarting.';
+ // A previously queued job may have cleared its challenge. Only accept its
+ // original disposition if it names an independently recoverable step.
+ const challenge=j.challenge||m.reason;
+ if(!['Missing answers','Form validation','Sensitive action','Worker error','Employer declaration'].includes(challenge))return 'This employer step is deferred.';
+ if(jobRequiresApplicantWriting(j))return applicantWritingMessage;
+ if(challenge==='Worker error'&&c.executor==='hosted'){
+  const failure=db.prepare("SELECT rowid AS id,message FROM events WHERE job_id=? AND type='needs_review' ORDER BY rowid DESC LIMIT 1").get(j.id);
+  if(!failure||(!transientPreparationFailure(failure.message)&&failure.message!=='Worker stopped: database is locked'))return 'The worker could not establish a preparation-only failure.';
+  if(!db.prepare("SELECT 1 FROM events WHERE job_id=? AND rowid>? AND type='handoff_closed' LIMIT 1").get(j.id,failure.id))return 'Closure of the failed browser has not been recorded.';
+ }
+ return memberProblem(db,j,c.executor);
+}
 export function recoverAutomaticPreparation(db,uid,jobId){
  db.exec('BEGIN IMMEDIATE');try{
   const c=automaticCampaign(db,uid),j=db.prepare('SELECT * FROM jobs WHERE id=? AND user_id=?').get(jobId,uid),m=automaticMember(db,j);
-  if(!c?.enabled||!m||m.campaign_id!==c.id||m.batch_number!==c.current_batch||m.outcome!=='blocked')throw Error('Only a blocked form in the active batch can resume.');
-  if(!['paused','needs_review','queued'].includes(j.status))throw Error('Only a parked form can resume; a running application cannot restart.');
-  if(j.local_owner||j.handoff_available||submissionStarted(db,j))throw Error('An existing browser or possible submission is protected from restarting.');
-  // A legacy preparation action can queue a job while its batch member stays
-  // blocked. Reconcile that same unattempted record; do not create a new member.
-  if(!['Missing answers','Form validation','Sensitive action','Worker error','Employer declaration'].includes(j.challenge||m.reason))throw Error('This employer step is deferred.');
-  const problem=memberProblem(db,j,c.executor);if(problem)throw Error(problem);
+  const problem=explicitRecoveryProblem(db,c,j,m);if(problem)throw Error(problem);
   db.prepare("UPDATE jobs SET status='queued',challenge=NULL,updated_at=? WHERE id=?").run(now(),j.id);
   db.prepare("UPDATE automatic_members SET outcome='pending',reason=NULL,settled_at=NULL WHERE job_id=?").run(j.id);
   db.prepare("INSERT INTO events(job_id,at,type,message) VALUES(?,?,'human_assistance','Preparation explicitly resumed after review; any eventual completion is assisted.')").run(j.id,now());
@@ -222,6 +233,7 @@ export function transientPreparationFailure(message){
 function recoverTransientPreparation(db,c,j,m,date){
  if(m.batch_number!==c.current_batch||!['pending','blocked'].includes(m.outcome)||j.status!=='needs_review'||j.challenge!=='Worker error')return null;
  if(j.local_owner||j.handoff_available||j.confirmation||submissionStarted(db,j))return null;
+ if(jobRequiresApplicantWriting(j))return {outcome:'blocked',reason:applicantWritingMessage};
  if(db.prepare('SELECT execution_mode FROM applicants WHERE id=? AND user_id=?').get(j.applicant_id,j.user_id)?.execution_mode!=='cloud')return null;
  const failure=db.prepare("SELECT rowid AS failure_id,message FROM events WHERE job_id=? AND type='needs_review' ORDER BY rowid DESC LIMIT 1").get(j.id);
  const cause=transientPreparationFailure(failure?.message);if(!cause)return null;
@@ -391,6 +403,11 @@ export function automaticSnapshot(db,uid){
   handoffs.push({...job,outcome:'unresolved',reason:outcome==='bounced'?'Employer email bounced.':'Employer email send needs verification.'});
  }
  const current=members.filter(m=>m.batch_number===c.current_batch);
+ for(const member of current){
+  if(member.outcome!=='blocked'||!c.enabled)continue;
+  const job=db.prepare('SELECT * FROM jobs WHERE id=? AND user_id=?').get(member.job_id,uid);
+  member.can_resume_preparation=!explicitRecoveryProblem(db,c,job,member);
+ }
  const ready=current.filter(m=>m.outcome==='ready'&&db.prepare('SELECT handoff_available FROM jobs WHERE id=?').get(m.job_id)?.handoff_available).length;
  const slots=c.mode==='automatic'?submissionSlots(db,c):null;
  return {id:c.id,applicant_id:c.applicant_id,enabled:!!c.enabled,mode:c.mode,continuous:c.mode==='automatic'&&!!c.continuous,submission_limit:c.mode==='automatic'&&!c.continuous?maxSubmissions(c):null,submission_slots:slots,limit_reached:slots!==null&&slots>=maxSubmissions(c),executor:c.executor,ledger_lane:c.ledger_lane,batch_size:20,current_batch:c.current_batch,selected:current.length,ready,settled:current.filter(m=>m.outcome!=='pending').length,supply_needed:20-current.length,totals,batches:db.prepare('SELECT number,opened_at,closed_at FROM automatic_batches WHERE campaign_id=? ORDER BY number').all(c.id),handoffs,members:members.slice(-40)};

@@ -231,9 +231,13 @@ export async function detailForJob(row){
  }
  return undefined;
 }
-function saveMetadata(id,metadata){
+function saveMetadata(id,metadata,listing){
  // Keep source attribution (how the job was found) across metadata refreshes.
  const previous=(()=>{try{return JSON.parse(db.prepare('SELECT job_metadata_json FROM jobs WHERE id=?').get(id)?.job_metadata_json||'{}');}catch{return {};}})();if(previous.foundVia&&!metadata.foundVia)metadata={...metadata,foundVia:previous.foundVia};
+ if(previous.applicantWritingRequired===true)metadata={...metadata,applicantWritingRequired:true};
+ // The native Ashby adapter validates employer, posting ID and the explicit application route.
+ if(listing && Object.hasOwn(listing,'ashbyListedApplicationUrl'))metadata={...metadata,ashbyListedApplicationUrl:listing.ashbyListedApplicationUrl};
+ else if(Object.hasOwn(previous,'ashbyListedApplicationUrl'))metadata={...metadata,ashbyListedApplicationUrl:previous.ashbyListedApplicationUrl};
  db.prepare('UPDATE jobs SET job_metadata_json=?,match_score=?,discovery_priority=?,metadata_attempt_at=? WHERE id=?').run(JSON.stringify(metadata),metadata.score||0,metadata.available!==false&&metadata.eligibility?.eligible?100-(metadata.score||0):1000,now(),id);
 }
 async function refreshTrackedJobs(userId,applicant,intent){
@@ -243,7 +247,7 @@ async function refreshTrackedJobs(userId,applicant,intent){
  await Promise.all(rows.map(async row=>{
   db.prepare('UPDATE jobs SET metadata_attempt_at=? WHERE id=?').run(now(),row.id);
   try{const job=await detailForJob(row);
-   if(job){saveMetadata(row.id,jobIntelligence(job,intent,applicant.focus));refreshed++;}
+   if(job){saveMetadata(row.id,jobIntelligence(job,intent,applicant.focus),job);refreshed++;}
    else if(job===null)saveMetadata(row.id,{available:false,score:0,checkedAt:now(),reasons:['Employer no longer lists this posting'],pay:[]});
   }catch(error){
    if([404,410].includes(error.status))saveMetadata(row.id,{available:false,score:0,checkedAt:now(),reasons:['Employer posting is no longer available'],pay:[]});
@@ -289,7 +293,7 @@ async function executeSearch(id,userId){
   }
   if(excludesFrench(db,userId)&&frenchApplication(job))continue;
   const metadata={...jobIntelligence(job,intent,applicant.focus),foundVia:'direct-discovery'},existing=db.prepare('SELECT * FROM jobs WHERE applicant_id=? AND normalized_url=?').get(applicant.id,url);
-  if(existing&&!supplemental)saveMetadata(existing.id,metadata);
+  if(existing&&!supplemental)saveMetadata(existing.id,metadata,job);
   if(intent.worldwideEligibility&&!metadata.eligibility.eligible)continue;
   if(intent.supportCareer&&(!metadata.supportCareer?.strong||!metadata.salaryTarget?.eligible))continue;
   const ck=companyKey(job.company),tk=historyKey(job.title);
@@ -305,7 +309,7 @@ async function executeSearch(id,userId){
   const jobId=randomUUID(),date=now();
   const result=db.prepare("INSERT OR IGNORE INTO jobs(id,user_id,applicant_id,title,company,url,normalized_url,status,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'saved',?,?,?)")
    .run(jobId,userId,applicant.id,String(job.title).slice(0,200),String(job.company).slice(0,200),url,url,'Source: '+job.source+(job.location?' · '+String(job.location).slice(0,100):'')+' · '+metadata.reasons.join(' · '),date,date);
-  if(result.changes){saveMetadata(jobId,metadata);added++;event(jobId,'discovered',JSON.stringify({searchId:search.id,source:job.source,discoveredAt:date}));event(jobId,'saved','Found by search: '+resolved.instruction);}
+  if(result.changes){saveMetadata(jobId,metadata,job);added++;event(jobId,'discovered',JSON.stringify({searchId:search.id,source:job.source,discoveredAt:date}));event(jobId,'saved','Found by search: '+resolved.instruction);}
  }
  const enrichment=supplemental?{refreshed:0,errors:[]}:await refreshTrackedJobs(userId,applicant,intent);archiveFrench(db,userId);errors.push(...enrichment.errors);
  // The account-wide pipeline includes every found role, regardless of ranking. Prior attempts remain protected.

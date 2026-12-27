@@ -120,6 +120,14 @@
       const existing=line.match(/^(?:(?:your )?application (?:has been |was )?(?:successfully )?(?:submitted|received)\b|thank(?:s| you) for (?:applying|your application)\b)[^\r\n]*/i);
       if(existing&&!failed.test(line)&&! /\breceived an? error\b/i.test(line))return existing[0].slice(0,400);
     }
+    // Accept the observed WorkOS receipt on its own or in the employer's success panel.
+    const workosReceipt='We wanted to let you know we received your application, and we are delighted that you would consider joining our team.';
+    if(text.includes(workosReceipt)&&!/\b(?:did not|didn['’]t) receive (?:your|the) application\b/i.test(text)){
+      const lines=sentences.map(sentence=>sentence.trim().replace(/^(?:Applicant verified|Browser extension observed):\s*/i,'')).filter(Boolean);
+      const index=lines.indexOf(workosReceipt);
+      const inSuccessPanel=lines[index-1]==='Thank you for your interest in WorkOS!'&&(index===1||lines[index-2]==='Success');
+      if(index===0||inSuccessPanel)return lines[index];
+    }
     // Randstad's actual receipt uses "sent to". Require the affirmative sentence
     // on its own line, not a future instruction, quotation or pending message.
     // Callers still require a matching application and a recorded receipt event.

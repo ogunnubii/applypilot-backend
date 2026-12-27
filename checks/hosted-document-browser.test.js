@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright';
-import {readHostedDocument, HOSTED_DOCUMENT_TIMEOUT} from '../hosted-document.js';
+import {openHostedPosting, readHostedDocument, HOSTED_DOCUMENT_TIMEOUT} from '../hosted-document.js';
 import {hostedFormState} from '../hosted-form-state.js';
 import {transientPreparationFailure} from '../automatic-campaign.js';
 
@@ -61,6 +61,31 @@ test('status-identified errors stay parked and only an exhausted document read g
  assert.equal(transientPreparationFailure('Worker stopped: locator.click: Timeout 15000ms exceeded.'),'');
 });
 
+test('the initial GET commits before readiness and preserves the employer response status', async () => {
+ const url = 'https://employer.test/posting';
+ for (const status of [200,403,503]) {
+  const {page,calls} = documentFixture([null,{text:'Loading…'},{text:'Email address',form:true}]);
+  const operations = [];
+  page.goto = async (target, options) => {
+   assert.equal(target, url);
+   assert.equal(options.waitUntil, 'commit');
+   assert.ok(options.timeout > 0);
+   operations.push('GET');
+   return {status:() => status};
+  };
+  page.waitForTimeout = async () => { operations.push('settle'); };
+  const result = await openHostedPosting(page, url);
+  assert.deepEqual(operations, ['GET','settle']);
+  if (status === 200) {
+   assert.deepEqual(result, {text:'Email address',issue:null});
+   assert.equal(calls.polls, 3);
+  } else {
+   assert.equal(result.issue.code, status);
+   assert.equal(calls.polls, 0);
+  }
+ }
+});
+
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || chromium.executablePath();
 
 test('hosted document preparation reads the live frame without changing pages or submitting', {
@@ -69,6 +94,41 @@ test('hosted document preparation reads the live frame without changing pages or
  const browser = await chromium.launch({headless:true, executablePath});
  t.after(() => browser.close());
  const page = await browser.newPage();
+
+ await t.test('a slow deferred script does not block inspection of an already rendered posting', async () => {
+  const fixture = await browser.newPage();
+  let releaseScript;
+  const scriptGate = new Promise(resolve => { releaseScript = resolve; });
+  let domReady = false;
+  let requests = 0;
+  await fixture.route('https://employer.test/**', async route => {
+   if (route.request().url().endsWith('/favicon.ico')) return route.fulfill({status:204});
+   if (route.request().url().endsWith('/deferred.js')) {
+    await scriptGate;
+    return route.fulfill({contentType:'application/javascript',body:''});
+   }
+   requests++;
+   return route.fulfill({
+    contentType:'text/html',
+    body:'<head><script defer src="/deferred.js"></script></head><body><form><label>Email<input type="email"></label></form></body>',
+   });
+  });
+  fixture.once('domcontentloaded', () => { domReady = true; });
+  // Release the script even if the initial GET regresses to waiting for it.
+  const deadline = setTimeout(releaseScript, 8000);
+  try {
+   const opening = await openHostedPosting(fixture, 'https://employer.test/posting');
+   assert.equal(opening.issue, null);
+   assert.match(opening.text, /Email/);
+   assert.equal(domReady, false);
+   assert.equal(requests, 1);
+  } finally {
+   releaseScript();
+   clearTimeout(deadline);
+   await fixture.waitForLoadState('domcontentloaded');
+   await fixture.close();
+  }
+ });
 
  await t.test('a replaced body and a loading shell wait for the rendered form', async () => {
   await page.setContent('<body>Loading application…</body>');

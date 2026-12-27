@@ -2,6 +2,14 @@ import {employerPageIssue} from './local-policy.js';
 
 export const HOSTED_DOCUMENT_TIMEOUT = 'The employer document did not render readable content during preparation.';
 
+// Only for the first GET of a new employer posting. Deferred scripts can hold
+// DOMContentLoaded after the employer document and its controls are readable.
+export async function openHostedPosting(page, url) {
+ const response = await page.goto(url, {waitUntil:'commit', timeout:45000});
+ await page.waitForTimeout(1200);
+ return readHostedDocument(page, {status:response?.status(), timeout:30000});
+}
+
 export async function readHostedDocument(page, {status = 0, timeout = 20000} = {}) {
  const statusIssue = employerPageIssue({status});
  if (statusIssue) return {text: '', issue: statusIssue};

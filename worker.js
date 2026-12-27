@@ -39,6 +39,26 @@ installCoverLetters(db);
 installResearch(db);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function set(job,status,message,challenge=null,confirmation=null){if(db.prepare('SELECT status FROM jobs WHERE id=?').get(job.id)?.status==='archived')return;db.prepare('UPDATE jobs SET status=?,challenge=?,confirmation=?,updated_at=? WHERE id=?').run(status,challenge,confirmation,now(),job.id);event(job.id,status,message)}
+// Only periodic writes before dispatch can be retried on the following tick.
+function runDatabasePoll(label, operation) {
+ try {
+  return operation();
+ } catch (error) {
+  // node:sqlite exposes the SQLite result code in errcode. Extended BUSY
+  // codes share its low byte. Leave failed transactions and other errors visible.
+  if (error?.code !== 'ERR_SQLITE_ERROR' || !Number.isInteger(error.errcode) ||
+      (error.errcode & 0xff) !== 5 || db.isTransaction) throw error;
+  console.warn(`Skipping ${label} while SQLite is busy. The next poll will retry.`);
+  return null;
+ }
+}
+
+function heartbeat() {
+ runDatabasePoll('worker heartbeat', () => db.prepare(
+  'INSERT INTO worker_status VALUES(1,?) ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat'
+ ).run(now()));
+}
+
 function claim(){
  for(const c of db.prepare('SELECT user_id FROM automatic_campaigns WHERE enabled=1').all())populateAutomaticCampaign(db,c.user_id);
  for(const f of db.prepare('SELECT user_id FROM work_focus WHERE enabled=1').all())ensureFocusedJob(db,f.user_id);
@@ -427,11 +447,14 @@ async function main(){recoverWorkerJobs();let browser=await chromium.launch({hea
  }
  let receiptBusy=false;const receiptTick=async()=>{if(receiptBusy)return;receiptBusy=true;try{await handoffs.observeReceipts()}finally{receiptBusy=false;}};
  setInterval(()=>receiptTick().catch(()=>{}),5000);
- serveHandoffs(handoffs,8081,token=>readToken(token,db));const heartbeat=()=>db.prepare('INSERT INTO worker_status VALUES(1,?) ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat').run(now());heartbeat();setInterval(heartbeat,10000);let discoveryBusy=false;async function discoveryTick(){if(discoveryBusy)return;discoveryBusy=true;try{await runDueSearches()}catch(e){console.error('Discovery:',e)}finally{discoveryBusy=false}}setInterval(discoveryTick,60000);discoveryTick();process.on('SIGTERM',async()=>{await browser.close();process.exit(0)});for(;;){await handoffs.expire();await releaseSkippedHandoffs(handoffs,job=>{
+ serveHandoffs(handoffs,8081,token=>readToken(token,db));
+ heartbeat();
+ setInterval(heartbeat,10000);
+ let discoveryBusy=false;async function discoveryTick(){if(discoveryBusy)return;discoveryBusy=true;try{await runDueSearches()}catch(e){console.error('Discovery:',e)}finally{discoveryBusy=false}}setInterval(discoveryTick,60000);discoveryTick();process.on('SIGTERM',async()=>{await browser.close();process.exit(0)});for(;;){await handoffs.expire();await releaseSkippedHandoffs(handoffs,job=>{
  const focus=automaticMember(db,job)?{skip_blocked:true}:db.prepare('SELECT skip_blocked FROM work_focus WHERE user_id=? AND enabled=1 AND auto_submit=1').get(job.user_id);
  if(!focus?.skip_blocked)return false;
  const state=db.prepare('SELECT * FROM jobs WHERE id=?').get(job.id);
  if(!state||!['paused','needs_review'].includes(state.status))return false;
  const attempted=!!state.local_attempt_at||!!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type IN ('submission_started','manual_submission','applicant_reported_submission') LIMIT 1").get(job.id);
  return !retainBlockedSession({...state,attempted,skipBlocked:true});
- });const resume=resumeQueue.shift();if(resume){await run(resume.job,browser,resume.session);continue}let j=claim();if(j)await run(j,browser);else await sleep(3000)}}main().catch(e=>{console.error(e);process.exit(1)});
+ });const resume=resumeQueue.shift();if(resume){await run(resume.job,browser,resume.session);continue}const j=runDatabasePoll('job claim',claim);if(j)await run(j,browser);else await sleep(3000)}}main().catch(e=>{console.error(e);process.exit(1)});

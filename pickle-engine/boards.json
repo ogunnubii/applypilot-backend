@@ -1,0 +1,10 @@
+[
+  {"id":"td","name":"TD Bank"},
+  {"id":"cibc","name":"CIBC"},
+  {"id":"bmo","name":"BMO"},
+  {"id":"manulife","name":"Manulife"},
+  {"id":"sunlife","name":"Sun Life"},
+  {"id":"tmx","name":"TMX Group"},
+  {"id":"cppib","name":"CPP Investments"},
+  {"id":"omers","name":"OMERS"}
+]

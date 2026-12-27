@@ -118,8 +118,16 @@ async function importControl(){
    status.textContent=[r.applicant?(r.created?'New local profile created — confirm consent and add your resume.':'Profile updated: '+r.updatedFields.length+' fields, '+r.answersAdded+' answers added.'):'',h?h.added+' past applications added, '+h.updated+' merged, '+h.blocked+' queued repeats blocked'+(h.active.length?', '+h.active.length+' active applications need your review':'')+'.':'',r.answerConflicts.length?r.answerConflicts.length+' imported values differed from saved ones and were not used.':''].filter(Boolean).join(' ');}
   catch(e){status.textContent=e instanceof SyntaxError?'That file is not valid JSON.':e.message;}finally{input.disabled=false;input.value='';}};
 }
+const pickleView = new URLSearchParams(location.search).get('view') === 'pickle';
+let pickleSession = null;
 let refreshRevision=0,lastRevealedJobHash='',activeRefresh=null;
 function refresh(force=false){
+ if(pickleView){
+  if(!token || pickleSession === token)return Promise.resolve();
+  const session=token;pickleSession=session;
+  $('#login').hidden=true;$('#workspace').hidden=false;$('#logout').hidden=false;
+  return globalThis.ApplyPilotPickle.mount($('#pickle-panel'),api,()=>token===session);
+ }
  if(!token||busy||activeHandoff)return Promise.resolve();
  const session=token;
  if(activeRefresh?.session===session){
@@ -346,7 +354,7 @@ function setAuthMode(mode){
  if(authSubmitting)return;
  authMode=mode==='signup'?'signup':'login';const signup=authMode==='signup',password=$('#auth [name=password]');
  $('#auth-title').textContent=signup?'Create your account.':'Pick up where you left off.';
- $('#auth-description').textContent=signup?'Your profile, saved answers and applications belong to your own account.':'Sign in to complete your applications.';
+ $('#auth-description').textContent=signup?'Your profile, saved answers and applications belong to your own account.':pickleView?'Sign in to search openings with Pickle.':'Sign in to complete your applications.';
  $('#auth-submit').textContent=signup?'Create account →':'Sign in →';
  password.autocomplete=signup?'new-password':'current-password';password.maxLength=128;if(signup)password.minLength=12;else password.removeAttribute('minlength');
  $('#auth-password-help').hidden=!signup;$('#auth-account-limitations').hidden=!signup;$('#auth-switch-description').textContent=signup?'Already have an account?':'New to ApplyPilot?';
@@ -405,8 +413,8 @@ $('#job-search').oninput=applyFilters;
 for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{currentFilter=b.dataset.filter;for(const other of document.querySelectorAll('[data-filter]'))other.setAttribute('aria-pressed',String(other===b));applyFilters()};
 $('#refresh-jobs').onclick=async()=>{const b=$('#refresh-jobs');b.disabled=true;try{await refresh(true)}catch(e){$('#notice').textContent=e.message}finally{b.disabled=false}};
 restoreAuthenticatedWorkspace();
-setInterval(()=>{if(pendingHandoff&&!activeHandoff)refresh().catch(e=>$('#notice').textContent=e.message)},2000);
-setInterval(()=>{if(token)refresh().catch(e=>$('#notice').textContent=e.message)},15000);
+if(!pickleView)setInterval(()=>{if(pendingHandoff&&!activeHandoff)refresh().catch(e=>$('#notice').textContent=e.message)},2000);
+if(!pickleView)setInterval(()=>{if(token)refresh().catch(e=>$('#notice').textContent=e.message)},15000);
 
 async function openHandoff(job){
  if(activeHandoff)return;
@@ -1117,6 +1125,19 @@ function compactAIStatus(box){
 }
 
 function focusView(){
+ if(pickleView){
+  document.body.dataset.view='pickle';
+  document.title='Pickle · ApplyPilot';
+  $('#workspace-name').textContent='Pickle';
+  const nav=$('.sidebar nav');
+  nav.querySelector('.active').classList.remove('active');
+  const selected=nav.querySelector('[data-pickle-link]');
+  selected.classList.add('active');selected.setAttribute('aria-current','page');
+  const home=$('.focus-back').getAttribute('href');
+  nav.querySelector('[href="#workspace"]').href=home;
+  for(const link of nav.querySelectorAll('[data-open-panel]'))link.href=home+'?view=settings#'+link.dataset.openPanel;
+  return;
+ }
  const settings=new URLSearchParams(location.search).get('view')==='settings';document.body.dataset.view=settings?'settings':'focus';
  const tools=$('#workspace-tools'),interviews=$('#interview-panel');if(settings){tools.open=true;interviews.open=true;}
  for(const metric of document.querySelectorAll('.home-metric'))if(metric.tagName!=='BUTTON')metric.removeAttribute('aria-pressed');

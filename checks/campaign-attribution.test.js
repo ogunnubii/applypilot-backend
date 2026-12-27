@@ -175,3 +175,50 @@ test('the first 25 unique receipts retain their own totals after the milestone',
   assert.equal(r.milestone.receipts.at(-1).jobId,'role-24');
  }finally{db.close();}
 });
+
+test('scheduled intake needs matching owner, profile and timely provenance; only a complete native form earns full independence',()=>{
+ const {db,job,event,receipt}=fixture();
+ try{
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  db.exec(`ALTER TABLE funnel_items ADD COLUMN applicant_id TEXT;
+   ALTER TABLE funnel_batches ADD COLUMN applicant_id TEXT;
+   CREATE TABLE pickle_discovery_batches(batch_id PRIMARY KEY,user_id,applicant_id,employer,query,discovered_at);`);
+  const cases=['native','unknown-batch','foreign-owner','foreign-profile','foreign-item','foreign-batch',
+    'marked','helper','direct','missing-preparation','late-source','ambiguous-source','prior-duplicate','no-receipt'];
+  for(const [index,id] of cases.entries()){
+   job(id,1500+index);
+   const batch=id+'-batch';
+   db.prepare('INSERT INTO funnel_batches(id,user_id,created_at,applicant_id) VALUES(?,?,?,?)')
+    .run(batch,id==='foreign-batch'?'other':'u',during,'p');
+   db.prepare('INSERT INTO funnel_items(user_id,job_id,batch_id,status,applicant_id) VALUES(?,?,?,?,?)')
+    .run('u',id,batch,id==='prior-duplicate'?'duplicate':'queued',id==='foreign-item'?'other':'p');
+   if(id!=='unknown-batch'){
+    db.prepare('INSERT INTO pickle_discovery_batches VALUES(?,?,?,?,?,?)')
+     .run(batch,id==='foreign-owner'?'other':'u',id==='foreign-profile'?'other':'p','td','DevOps',id==='late-source'?'2025-01-03T08:00:00Z':during);
+   }
+   if(id==='ambiguous-source')db.prepare("INSERT INTO funnel_items VALUES('u',?,'unmarked','queued','p')").run(id);
+   if(id==='marked')markCampaignContribution(db,'u','batch-source',batch,'Job links sourced by ChatGPT',during);
+   if(id==='helper')markCampaignContribution(db,'u','job-help',id,'Answered an employer-specific question',during);
+   if(id==='direct'){
+    markCampaignContribution(db,'u','direct-submit',id,'Submitted directly to employer',during);
+    receipt(id,'manual_confirmation');continue;
+   }
+   for(const type of ['saved','completion_tracking','prepared','submission_started','automatic_submission']){
+    if(id!=='missing-preparation'||type!=='prepared')event(id,type);
+   }
+   if(id!=='no-receipt')receipt(id);
+  }
+  const report=campaignAttribution(db,'u');
+  const rows=Object.fromEntries(report.receipts.map(row=>[row.jobId,row]));
+  assert.deepEqual([rows.native.sourcedBy,rows.native.formHandledBy,rows.native.category],['applypilot','applypilot','independent']);
+  for(const id of ['unknown-batch','foreign-owner','foreign-profile','foreign-item','foreign-batch','late-source','ambiguous-source','prior-duplicate']){
+   assert.equal(rows[id].sourcedBy,'unknown',id);assert.equal(rows[id].category,'unknown',id);
+  }
+  assert.deepEqual([rows.marked.sourcedBy,rows.marked.category],['chatgpt','assisted']);
+  assert.deepEqual([rows.helper.sourcedBy,rows.helper.formHandledBy,rows.helper.category],['applypilot','chatgptAssisted','assisted']);
+  assert.deepEqual([rows.direct.sourcedBy,rows.direct.formHandledBy,rows.direct.category],['applypilot','directChatGPT','directChatGPT']);
+  assert.deepEqual([rows['missing-preparation'].sourcedBy,rows['missing-preparation'].category],['applypilot','unknown']);
+  assert.equal(rows['no-receipt'],undefined);
+  assert.equal(report.counts.independent,1);
+ }finally{db.close();}
+});

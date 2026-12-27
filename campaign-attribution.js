@@ -82,7 +82,7 @@ function independentPreparation(events,{strictClosure=false}={}){
 
 function sourcedBy(db,uid,job,events,own,sourceBatch){
  if(own.some(mark=>mark.kind==='job-source')||sourceBatch?.marked)return 'chatgpt';
- if(sourceBatch)return 'unknown';
+ if(sourceBatch)return sourceBatch.scheduled?'applypilot':'unknown';
  const found=events.find(e=>e.type==='discovered');
  if(!found)return 'unknown';
  try{
@@ -100,7 +100,8 @@ function category(events,own,sourceBatch,source){
  const knownHelp=own.some(mark=>mark.kind==='job-help')||events.some(humanHelp);
  if(!knownHelp&&events.some(e=>e.type==='handoff'||e.type==='assistance_boundary'))return 'unknown';
  if(knownHelp||own.some(mark=>mark.kind==='job-source')||sourceBatch?.marked)return 'assisted';
- if(sourceBatch||!independentPreparation(events))return 'unknown';
+ if(sourceBatch)return source==='applypilot'&&formHandler(events,own,'unknown')==='applypilot'?'independent':'unknown';
+ if(!independentPreparation(events))return 'unknown';
  return source==='applypilot'?'independent':'unknown';
 }
 
@@ -149,16 +150,24 @@ export function campaignAttribution(db,uid){
   WHERE j.user_id=? AND julianday(e.at)>julianday(?) ORDER BY julianday(e.at),e.rowid`).all(uid,anchor.since);
  const historical=db.prepare(`SELECT 1 FROM json_each(?) b WHERE campaign_ledger_match(?,?,?,json_extract(b.value,'$[0]'),json_extract(b.value,'$[1]'),json_extract(b.value,'$[2]'),json_extract(b.value,'$[3]'))>0 LIMIT 1`);
  const trail=db.prepare('SELECT type,message FROM events WHERE job_id=? AND rowid<=? ORDER BY rowid');
- const sourced=db.prepare(`SELECT MAX(m.target IS NOT NULL) AS marked FROM funnel_items f LEFT JOIN campaign_attribution_marks m
-  ON m.user_id=f.user_id AND m.target=f.batch_id AND m.kind='batch-source' AND julianday(m.happened_at)<=julianday(?)
-  WHERE f.user_id=? AND f.job_id=? AND f.status!='duplicate' HAVING COUNT(*)>0`);
+ // The trusted scheduler writes this table in the same transaction as the intake batch.
+ // Older databases and ordinary manual imports carry no such evidence.
+ const hasScheduled=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pickle_discovery_batches'").get();
+ const scheduled=hasScheduled?`MIN(EXISTS(SELECT 1 FROM pickle_discovery_batches p JOIN funnel_batches b
+  ON b.id=p.batch_id AND b.user_id=p.user_id AND b.applicant_id=p.applicant_id
+  WHERE p.batch_id=f.batch_id AND p.user_id=f.user_id AND p.applicant_id=f.applicant_id AND p.applicant_id=j.applicant_id
+  AND julianday(p.discovered_at)<=julianday(j.created_at) AND julianday(p.discovered_at)<=julianday(@receipt)))`:'0';
+ const sourced=db.prepare(`SELECT MAX(m.target IS NOT NULL) AS marked, ${scheduled} AS scheduled FROM funnel_items f
+  JOIN jobs j ON j.id=f.job_id AND j.user_id=f.user_id LEFT JOIN campaign_attribution_marks m
+  ON m.user_id=f.user_id AND m.target=f.batch_id AND m.kind='batch-source' AND julianday(m.happened_at)<=julianday(@receipt)
+  WHERE f.user_id=@uid AND f.job_id=@job AND f.status!='duplicate' HAVING COUNT(*)>0`);
  const unique=new Map();
  for(const job of entries){
   if(!applicationEvidence({...job,receipt_event:true}).confirmed||historical.get(anchor.identities,job.company,job.title,job.url))continue;
   let key;try{key=postingKey(job.url)||canonicalJobURL(job.url)}catch{continue;}
   job.received=new Date(job.at).toISOString();
   const own=(marks.get(job.id)||[]).filter(mark=>mark.happened_at<=job.received);
-  const sourceBatch=sourced.get(job.at,uid,job.id);
+  const sourceBatch=sourced.get({receipt:job.at,uid,job:job.id});
   const events=trail.all(job.id,job.receipt_id);
   const source=sourcedBy(db,uid,job,events,own,sourceBatch);
   const result=category(events,own,sourceBatch,source);

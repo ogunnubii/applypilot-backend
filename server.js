@@ -1,3 +1,6 @@
+import {installPickleSchedule, getPickleSchedule, setPickleSchedule, runPickleScheduleTick} from './pickle-schedule.js';
+import {createPickleWorkspace} from './pickle-workspace.js';
+import {pickleEmployers, pickleUpstream, runPicklePreview} from './pickle-engine.js';
 import {campaignAttribution} from './campaign-attribution.js';
 import {jobRequiresApplicantWriting,parkApplicantWriting,applicantWritingMessage} from './applicant-writing.js';
 import {configureCampaignDiscovery} from './campaign-discovery.js';
@@ -115,12 +118,36 @@ function createResumeSearch(uid,applicant,roles){
 }
 const allowedOrigins=new Set([origin,process.env.SERVICE_ORIGIN,'https://applypilot-jobs.pages.dev'].filter(Boolean));
 const localContinuous=process.env.APPLYPILOT_LOCAL_CONTINUOUS==='true'&&process.env.LOCAL_BROWSER_ONLY!=='true'&&process.env.BIND_HOST==='127.0.0.1';
+installPickleSchedule(db);
+async function tickPickleSchedule() {
+  try { await runPickleScheduleTick(db); }
+  catch (error) { console.error('Pickle daily search:', error.message); }
+}
+setInterval(tickPickleSchedule, 5 * 60 * 1000).unref();
+setTimeout(tickPickleSchedule, 10000).unref();
 const bootTime=Date.now();
+const pickle = createPickleWorkspace({
+  employers: pickleEmployers,
+  upstream: pickleUpstream,
+  search: runPicklePreview,
+  addOpening(uid, job) {
+    const active = automaticCampaign(db, uid);
+    const profiles = db.prepare('SELECT id FROM applicants WHERE user_id=? ORDER BY created_at LIMIT 2').all(uid);
+    const applicantId = active?.enabled ? active.applicant_id : profiles.length === 1 ? profiles[0].id : null;
+    if (!applicantId) throw Object.assign(new Error('Select an active campaign with an applicant profile first.'), {status:409});
+    const candidate = { ...job, user_id: uid, applicant_id: applicantId, normalized_url: normalizeURL(job.url) };
+    const existing = db.prepare('SELECT id FROM jobs WHERE user_id=? AND applicant_id=? AND normalized_url=?').get(uid,applicantId,candidate.normalized_url);
+    if (existing || priorApplication(db,uid,candidate) || !companyApplicationPolicy(db,applicantId,candidate).allowed) return {added:0,repeated:1};
+    const queued = createFunnelBatch(db, uid, { applicant_id: applicantId, links: job.url });
+    if (queued.added) setImmediate(funnelTick);
+    return {added: queued.added, repeated: queued.repeated};
+  }
+});
 export const apiServer=createServer(async(req,res)=>{res.setHeader('x-robots-tag','noindex, nofollow');res.setHeader('referrer-policy','no-referrer');res.setHeader('x-content-type-options','nosniff');const requestOrigin=req.headers.origin;if(requestOrigin&&!allowedOrigins.has(requestOrigin))return send(res,403,{error:'Origin not allowed'});res.setHeader('access-control-allow-origin',requestOrigin||origin);res.setHeader('vary','Origin');res.setHeader('access-control-allow-headers','authorization,content-type,x-applypilot-device');res.setHeader('access-control-allow-methods','GET,POST,PUT,DELETE,OPTIONS');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return}
 try{let path=new URL(req.url,'http://localhost').pathname;if(await servePublicSite(req,res))return;if(req.method==='GET'&&['/assistant','/signup','/login','/assistant.js'].includes(path)){res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"});res.end(await readFile(new URL(path.endsWith('.js')?'./assistant-client.js':'./assistant-page.html',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/form-policy.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./extension/policy.js',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/campaign-controls.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(await readFile(new URL('./web/campaign-controls.js',import.meta.url)));return;}
-if(req.method==='GET'&&path==='/dashboard-panels.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web/dashboard-panels.js',import.meta.url)));return;}
+if(req.method==='GET'&&['/dashboard-panels.js','/pickle-view.js'].includes(path)){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web'+path,import.meta.url)));return;}
 if(req.method==='GET'&&['/preparation-handoff','/preparation-handoff.js'].includes(path)){
  res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(await readFile(new URL(path.endsWith('.js')?'./web/preparation-handoff.js':'./web/preparation-handoff.html',import.meta.url)));return;
 }
@@ -141,6 +168,22 @@ if(['/api/signup','/api/register','/api/login'].includes(path)&&req.method==='PO
 }
 const authToken=req.headers.authorization?.replace(/^Bearer /i,'');
 let uid=readToken(authToken,db);if(!uid)return send(res,401,{error:'Sign in required'});
+if (['/api/pickle/preview','/api/pickle/import','/api/pickle/schedule'].includes(path)) {
+  if (req.method === 'GET' && path.endsWith('/schedule')) return send(res,200,getPickleSchedule(db,uid));
+  if (req.method === 'GET' && path.endsWith('/preview')) return send(res,200,pickle.config);
+  if (req.method !== 'POST') return send(res,405,{error:'Method not allowed'});
+  let data;
+  try { data = JSON.parse(await body(req,2048)); }
+  catch { return send(res,400,{error:'Send a small JSON search request.'}); }
+  try {
+    if (path.endsWith('/schedule')) return send(res,200,setPickleSchedule(db,uid,data));
+    const result = path.endsWith('/preview') ? await pickle.preview(uid,data) : pickle.add(uid,data);
+    return send(res,200,result);
+  } catch (error) {
+    const status = [400,409,429,502,503,504].includes(error.status) ? error.status : 503;
+    return send(res,status,{error: error.status === status ? error.message : 'Pickle could not finish this request. Try again in a moment.'});
+  }
+}
 if(path==='/api/me'&&req.method==='GET')return send(res,200,{user:{...db.prepare('SELECT id,email FROM users WHERE id=?').get(uid),emailVerified:false}});
 if(path==='/api/logout'&&req.method==='POST'){revokeToken(db,authToken);return send(res,200,{ok:true});}
 if(path==='/api/preparation-handoff/ledger'&&req.method==='GET'){

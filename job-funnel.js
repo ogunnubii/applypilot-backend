@@ -22,12 +22,13 @@ export function createFunnelBatch(db,userId,{applicant_id,links},operatorReferen
  const profile=db.prepare('SELECT id FROM applicants WHERE id=? AND user_id=?').get(applicant_id,userId);if(!profile)throw Error('Choose your saved applicant profile.');
  const parsed=parseFunnelLinks(links);if(!parsed.links.length)throw Error(parsed.rejected[0]?.reason||'No public job links found.');
  const id=randomUUID(),now=new Date().toISOString();let added=0,repeated=parsed.repeated;
- db.exec('BEGIN IMMEDIATE');try{
+ const nested=db.isTransaction;
+ db.exec(nested?'SAVEPOINT create_funnel_batch':'BEGIN IMMEDIATE');try{
   db.prepare('INSERT INTO funnel_batches(id,user_id,applicant_id,created_at,received,repeated,rejected) VALUES(?,?,?,?,?,?,?)').run(id,userId,profile.id,now,parsed.links.length,0,parsed.rejected.length);
   if(operatorReference!==undefined)markCampaignContribution(db,userId,'batch-source',id,operatorReference,now);
   for(const url of parsed.links){const result=db.prepare('INSERT OR IGNORE INTO funnel_items(id,batch_id,user_id,applicant_id,url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),id,userId,profile.id,url,now,now);if(result.changes)added++;else repeated++;}
-  db.prepare('UPDATE funnel_batches SET received=?,repeated=? WHERE id=?').run(added,repeated,id);db.exec('COMMIT');return {id,added,repeated,rejected:parsed.rejected.length,reasons:[...new Set(parsed.rejected.map(r=>r.reason))]};
- }catch(error){db.exec('ROLLBACK');throw error;}
+  db.prepare('UPDATE funnel_batches SET received=?,repeated=? WHERE id=?').run(added,repeated,id);db.exec(nested?'RELEASE create_funnel_batch':'COMMIT');return {id,added,repeated,rejected:parsed.rejected.length,reasons:[...new Set(parsed.rejected.map(r=>r.reason))]};
+ }catch(error){db.exec(nested?'ROLLBACK TO create_funnel_batch; RELEASE create_funnel_batch':'ROLLBACK');throw error;}
 }
 export function funnelStatus(db,userId){
  const totals={pending:0,checking:0,queued:0,review:0,duplicate:0,excluded:0,closed:0};for(const r of db.prepare('SELECT status,COUNT(*) AS n FROM funnel_items WHERE user_id=? GROUP BY status').all(userId))totals[r.status]=r.n;

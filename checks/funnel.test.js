@@ -95,3 +95,19 @@ test('funnel honors this applicant saved remote scope and preserves an explicitl
  const held=funnelStatus(db,'other').items.find(item=>item.url===url(402));assert.equal(held.job_id,null);assert.equal(held.status,'review');assert.match(held.message,/fallback is disabled/);
 });
 
+
+test('the funnel preserves only native Ashby application entries for the same employer and requisition',async()=>{
+ const newPosting=company=>'https://jobs.ashbyhq.com/'+company+'/12345678-0000-4000-a000-000000000001';
+ for(const [company,source] of [['verified-employer','native'],['paste-only','no-native-link'],['wrong-requisition','different-id']]){
+  const url=newPosting(company),form=url+'/application';
+  createFunnelBatch(db,'owner',{applicant_id:'p',links:form});
+  await processFunnel(db,{resolve:async value=>({
+   ...posting(value),company,url:form,
+   ...(source==='native'?{ashbyListedApplicationUrl:form}:source==='different-id'?{ashbyListedApplicationUrl:form.replace('000000000001/','000000000002/')}:{})
+  })});
+  const row=db.prepare('SELECT url,normalized_url,job_metadata_json FROM jobs WHERE applicant_id=? AND normalized_url=?').get('p',url);
+  assert.ok(row,company);assert.equal(row.url,url);assert.equal(row.normalized_url,url);
+  const metadata=JSON.parse(row.job_metadata_json);
+  assert.equal(metadata.foundVia,'job-funnel');assert.equal(metadata.ashbyListedApplicationUrl,source==='native'?form:undefined);
+ }
+});

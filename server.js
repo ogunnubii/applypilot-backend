@@ -1,3 +1,5 @@
+import {setAgentEnabled,agentOverview} from './campaign-agents.js';
+import {runJobAppAgentSearch} from './jobappagent-search.js';
 import {installPickleSchedule, getPickleSchedule, setPickleSchedule, runPickleScheduleTick} from './pickle-schedule.js';
 import {createPickleWorkspace} from './pickle-workspace.js';
 import {pickleEmployers, pickleUpstream, runPicklePreview} from './pickle-engine.js';
@@ -124,6 +126,11 @@ function createResumeSearch(uid,applicant,roles){
 const allowedOrigins=new Set([origin,process.env.SERVICE_ORIGIN,'https://applypilot-jobs.pages.dev'].filter(Boolean));
 const localContinuous=process.env.APPLYPILOT_LOCAL_CONTINUOUS==='true'&&process.env.LOCAL_BROWSER_ONLY!=='true'&&process.env.BIND_HOST==='127.0.0.1';
 installPickleSchedule(db);
+async function tickThirdSearch() {
+  try {await runJobAppAgentSearch(db);} catch(error) {console.error('JobAppAgent discovery:',error.message);}
+}
+setInterval(tickThirdSearch,60_000).unref();
+setTimeout(tickThirdSearch,15_000).unref();
 async function tickPickleSchedule() {
   try { await runPickleScheduleTick(db); }
   catch (error) { console.error('Pickle daily search:', error.message); }
@@ -152,7 +159,7 @@ export const apiServer=createServer(async(req,res)=>{res.setHeader('x-robots-tag
 try{let path=new URL(req.url,'http://localhost').pathname;if(await servePublicSite(req,res))return;if(req.method==='GET'&&['/assistant','/signup','/login','/assistant.js'].includes(path)){res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"});res.end(await readFile(new URL(path.endsWith('.js')?'./assistant-client.js':'./assistant-page.html',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/form-policy.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./extension/policy.js',import.meta.url)));return;}
 if(req.method==='GET'&&path==='/campaign-controls.js'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(await readFile(new URL('./web/campaign-controls.js',import.meta.url)));return;}
-if(req.method==='GET'&&['/dashboard-panels.js','/pickle-view.js'].includes(path)){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web'+path,import.meta.url)));return;}
+if(req.method==='GET'&&['/dashboard-panels.js','/pickle-view.js','/agent-pages.js'].includes(path)){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(await readFile(new URL('./web'+path,import.meta.url)));return;}
 if(req.method==='GET'&&['/preparation-handoff','/preparation-handoff.js'].includes(path)){
  res.writeHead(200,{'content-type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(await readFile(new URL(path.endsWith('.js')?'./web/preparation-handoff.js':'./web/preparation-handoff.html',import.meta.url)));return;
 }
@@ -173,6 +180,21 @@ if(['/api/signup','/api/register','/api/login'].includes(path)&&req.method==='PO
 }
 const authToken=req.headers.authorization?.replace(/^Bearer /i,'');
 let uid=readToken(authToken,db);if(!uid)return send(res,401,{error:'Sign in required'});
+if(path==='/api/agents/overview'&&req.method==='GET')return send(res,200,agentOverview(db,uid,campaignAttribution(db,uid)));
+const agentRoute=path.match(/^\/api\/agents\/(og|pickle|jobappagent)$/);
+if(agentRoute&&req.method==='PUT'){
+ let data;
+ try{data=JSON.parse(await body(req,1024));if(typeof data?.enabled!=='boolean')throw Error();}
+ catch{return send(res,400,{error:'Send an enabled setting of true or false.'});}
+ const id=agentRoute[1];
+ db.exec('BEGIN IMMEDIATE');
+ try{
+   setAgentEnabled(db,uid,id,data.enabled);
+   if(id==='pickle')setPickleSchedule(db,uid,{enabled:data.enabled,...(!getPickleSchedule(db,uid).lastRunAt?{mode:'rotation'}:{})});
+   db.exec('COMMIT');
+ }catch(error){db.exec('ROLLBACK');throw error;}
+ return send(res,200,{id,enabled:data.enabled});
+}
 if (['/api/pickle/preview','/api/pickle/import','/api/pickle/schedule'].includes(path)) {
   if (req.method === 'GET' && path.endsWith('/schedule')) return send(res,200,getPickleSchedule(db,uid));
   if (req.method === 'GET' && path.endsWith('/preview')) return send(res,200,pickle.config);
@@ -181,7 +203,11 @@ if (['/api/pickle/preview','/api/pickle/import','/api/pickle/schedule'].includes
   try { data = JSON.parse(await body(req,2048)); }
   catch { return send(res,400,{error:'Send a small JSON search request.'}); }
   try {
-    if (path.endsWith('/schedule')) return send(res,200,setPickleSchedule(db,uid,data));
+    if (path.endsWith('/schedule')) {
+      db.exec('BEGIN IMMEDIATE');
+      try{const schedule=setPickleSchedule(db,uid,data);setAgentEnabled(db,uid,'pickle',schedule.enabled);db.exec('COMMIT');return send(res,200,schedule);}
+      catch(error){db.exec('ROLLBACK');throw error;}
+    }
     const result = path.endsWith('/preview') ? await pickle.preview(uid,data) : pickle.add(uid,data);
     return send(res,200,result);
   } catch (error) {

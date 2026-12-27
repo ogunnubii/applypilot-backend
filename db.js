@@ -109,3 +109,6 @@ installPreparationHandoff(db);
 
 import {installAutopilot} from './autopilot.js';
 installAutopilot(db);
+
+import {installCampaignAgents} from './campaign-agents.js';
+installCampaignAgents(db);

@@ -5,6 +5,8 @@ export const DISCOVERY_BACKLOG = Object.freeze({queuedJobs: 5, intervalSeconds: 
 export function nextAutomaticSearch(db, time, intervalSeconds) {
   // Allow one second of timer jitter at either cadence.
   const cutoff = seconds => new Date(time - (seconds - 1) * 1000).toISOString();
+  const hasPreferences=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_preferences'").get();
+  const ownerEnabled=hasPreferences?"AND NOT EXISTS (SELECT 1 FROM agent_preferences p WHERE p.user_id=s.user_id AND p.agent='og' AND p.enabled=0)":"";
   return db.prepare(`
     WITH busy_profiles AS (
       SELECT c.user_id, c.applicant_id
@@ -20,7 +22,7 @@ export function nextAutomaticSearch(db, time, intervalSeconds) {
     SELECT s.id,s.user_id,s.last_run
     FROM searches s
     LEFT JOIN autopilot_state a ON a.user_id=s.user_id
-    WHERE s.enabled=1 AND COALESCE(a.running,1)=1
+    WHERE s.enabled=1 AND COALESCE(a.running,1)=1 ${ownerEnabled}
       AND (s.last_run IS NULL OR s.last_run <= ?)
       AND NOT EXISTS (
         SELECT 1 FROM busy_profiles b

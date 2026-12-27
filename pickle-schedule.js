@@ -74,11 +74,12 @@ function scheduledSearch(due,scope) {
   return {employer:boards[index],query:queries[(round+index)%queries.length]};
 }
 
-function activeOwner(db,uid) {
+export function activeOwner(db,uid) {
   const owner=db.prepare(`SELECT c.id AS campaign_id,p.id AS applicant_id,p.user_id
     FROM automatic_campaigns c JOIN applicants p ON p.id=c.applicant_id AND p.user_id=c.user_id
     WHERE c.user_id=? AND c.enabled=1 AND c.mode='automatic' AND c.executor='hosted'
-    AND p.execution_mode='cloud' AND p.consent=1 AND trim(p.email)!='' AND trim(p.resume_path)!=''`).get(uid);
+    AND p.execution_mode='cloud' AND p.consent=1 AND trim(p.email)!='' AND trim(p.resume_path)!=''
+    AND COALESCE((SELECT running FROM autopilot_state WHERE user_id=c.user_id),1)=1`).get(uid);
   if (!owner) return null;
   const scope=currentSearchScope(db,owner);
   return scope?.authorizedCountries.includes('canada')?{...owner,scope}:null;
@@ -104,12 +105,12 @@ function listedLocationAllowed(job,scope) {
   return ['worldwide','global','anywhere','anywhere in the world','work from anywhere'].includes(place);
 }
 
-function freshLinks(db,owner,jobs) {
+export function freshLinks(db,owner,jobs,{scanLimit=20}={}) {
   const already=db.prepare(`SELECT 1 FROM funnel_items WHERE user_id=? AND applicant_id=? AND url=?
     AND NOT (status='excluded' AND job_id IS NULL AND message='Role is outside the requested technology and IT categories.')
     UNION ALL SELECT 1 FROM jobs WHERE user_id=? AND applicant_id=? AND normalized_url=? LIMIT 1`);
   const links=new Set();
-  for (const job of jobs.slice(0,20)) {
+  for (const job of jobs.slice(0,scanLimit)) {
     if (!job?.url||!listedLocationAllowed(job,owner.scope)||
         !technologyRole(job.title)||!roleFit(job.title,owner.scope).fit) continue;
     const url=safeFunnelURL(job.url);

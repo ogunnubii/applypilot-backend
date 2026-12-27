@@ -244,6 +244,13 @@ export function reserveAutonomousAttempt(db,jobId,userId,owner){
  db.exec('BEGIN IMMEDIATE');
  try{
   const j=db.prepare('SELECT * FROM jobs WHERE id=? AND user_id=?').get(jobId,userId);
+  if(owner==='hosted-worker'&&db.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_assignments'").get()){
+   const paused=db.prepare(`SELECT 1 FROM agent_assignments a
+     LEFT JOIN agent_preferences p ON p.user_id=a.user_id AND p.agent=a.agent
+     LEFT JOIN autopilot_state m ON m.user_id=a.user_id
+     WHERE a.user_id=? AND a.job_id=? AND (p.enabled=0 OR m.running=0)`).get(userId,jobId);
+   if(paused)throw Error('The agent was paused before submission.');
+  }
   if(j&&unresolvedAttemptMarker(db,userId,jobId))throw Error('This unresolved application is parked and cannot be submitted again.');
   if(!j||!focusAllowsSubmit(db,j)||!['running','local_browser'].includes(j.status))throw Error('Autonomous submission is not enabled for this selected application.');
   if(j.status==='local_browser'&&j.local_owner!==owner)throw Error('This application belongs to another browser.');

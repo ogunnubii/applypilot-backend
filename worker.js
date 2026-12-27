@@ -1,3 +1,5 @@
+import {chooseAgentJob,recordAgentClaim} from './campaign-agents.js';
+import {runJobAppAgent} from './jobappagent-worker.js';
 import {freshHostedEntry} from './hosted-listed-entry.js';
 import {openAshbyApplicationTab} from './hosted-ashby-entry.js';
 import {installEmployerEmail,processApprovedEmployerEmail} from './employer-email.js';
@@ -70,7 +72,11 @@ function claim(){
  try{
   const candidates=db.prepare("SELECT * FROM jobs WHERE status='queued' AND COALESCE(json_extract(job_metadata_json,'$.available'),1)!=0 AND applicant_id IN (SELECT id FROM applicants WHERE execution_mode='cloud') AND local_owner IS NULL AND (NOT EXISTS(SELECT 1 FROM application_batch_preferences b WHERE b.user_id=jobs.user_id AND b.enabled=1) OR EXISTS(SELECT 1 FROM application_batch_members m JOIN application_batch_preferences b ON b.current_batch=m.batch_id AND b.enabled=1 WHERE m.job_id=jobs.id AND m.user_id=jobs.user_id)) AND (NOT EXISTS(SELECT 1 FROM work_focus f WHERE f.user_id=jobs.user_id AND f.enabled=1) OR id=(SELECT job_id FROM work_focus f WHERE f.user_id=jobs.user_id AND f.enabled=1)) ORDER BY match_score DESC,discovery_priority,created_at").all();let j;
   for(const userId of new Set(candidates.map(job=>job.user_id))){
-   j=prioritizeApplications(db,userId,candidates.filter(job=>job.user_id===userId&&!globalThis.ApplyPilotPolicy.nativeBoard(job.url))).find(job=>(!handoffs?.full()||automaticMember(db,job)&&automaticCampaign(db,job.user_id)?.mode==='automatic')&&job.metadata?.eligibility?.eligible!==false&&!employerHold(db,job)&&!savedSearchClaimProblem(db,job));
+   if(db.prepare('SELECT running FROM autopilot_state WHERE user_id=?').get(userId)?.running===0)continue;
+   const ranked=prioritizeApplications(db,userId,candidates.filter(job=>job.user_id===userId&&!globalThis.ApplyPilotPolicy.nativeBoard(job.url))).filter(job=>(!handoffs?.full()||automaticMember(db,job)&&automaticCampaign(db,job.user_id)?.mode==='automatic')&&job.metadata?.eligibility?.eligible!==false&&!employerHold(db,job)&&!savedSearchClaimProblem(db,job));
+   const campaign=automaticCampaign(db,userId);
+   const chosen=chooseAgentJob(db,userId,ranked,job=>campaign?.enabled&&campaign.mode==='automatic'&&campaign.executor==='hosted'&&!!automaticMember(db,job));
+   if(chosen){j=chosen.job;j.executorAgent=chosen.agent;recordAgentClaim(db,j,chosen.agent,now());}
    if(j)break;
   }
   if(j){db.prepare("UPDATE jobs SET status='running',attempts=attempts+1,lease_at=?,updated_at=? WHERE id=?").run(now(),now(),j.id);event(j.id,'running','Opening employer application')}
@@ -352,7 +358,33 @@ async function humanPause(job,page,p){
  set(job,'paused','Human verification required','CAPTCHA');
 }
 let handoffs,resumeQueue=[];
-async function run(job,browser,resumed=null){if(jobRequiresApplicantWriting(job))return parkApplicantWriting(db,job);const held=employerHold(db,job);if(held)return set(job,'needs_review',held.message,'Employer application limit');let p=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(job.applicant_id,job.user_id);if(p)p={...p,employment_context:employmentContext(p,job,currentSearchScope(db,job),{annualSalaryTargetCAD:db.prepare('SELECT minimum_cad FROM application_batch_preferences WHERE user_id=? AND applicant_id=? AND enabled=1').get(job.user_id,job.applicant_id)?.minimum_cad}),answers_json:JSON.stringify({...reusableAnswers(db,p),...JSON.parse(job.answers_json||'{}')})};if(!p?.consent||!p.email||!p.resume_path)return set(job,'needs_review','Profile needs consent, email and resume');if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');if(!hostAllowed(job.url))return set(job,'needs_review','Use a supported direct employer application link');let context=resumed?.context||await browser.newContext({acceptDownloads:false,locale:'en-CA',viewport:{width:1100,height:800}});let page=resumed?.page||await context.newPage();const browserPage=page;browserPage.setDefaultTimeout(15000);if(!resumed&&!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='completion_tracking'").get(job.id))event(job.id,'completion_tracking','Hosted form tracking started before application preparation.');try{
+async function runThirdForm(job,profile,browser) {
+ if(!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='completion_tracking'").get(job.id))
+   event(job.id,'completion_tracking','JobAppAgent opened a new employer form.');
+ const result=await runJobAppAgent(job,profile,{
+   browser,signal:AbortSignal.timeout(150000),
+   prepareFields:(page,p,j,wait)=>prepareHostedFields(page,p,j,wait,()=>pageRequiresApplicantWriting(page)),
+   onPrepared:()=>event(job.id,'prepared','JobAppAgent verified the required fields and final employer action.'),
+   beforeSubmit:()=>{
+     if(researchConsentWithdrawn(db,job.id,profile.id))return false;
+     return reserveAutonomousAttempt(db,job.id,job.user_id,'hosted-worker').permitted;
+   }
+ });
+ if(result.status==='confirmed'){
+   try{syncHostedReceipt(db,job.id,job.user_id,{url:result.receipt.url,receipt:result.receipt.text,observedAt:result.receipt.observedAt});}
+   catch(error){return set(job,'needs_review','Employer response needs receipt reconciliation: '+error.message,'Unconfirmed submission');}
+   confirmLibrary(db,job);return;
+ }
+ if(result.status==='retryable'){
+   set(job,'needs_review','JobAppAgent could not load the employer form before submission.','Worker error');
+   event(job.id,'handoff_closed','Preparation browser closed before a submission reservation.');return;
+ }
+ const attempted=db.prepare('SELECT 1 FROM autonomous_attempts WHERE job_id=?').get(job.id);
+ set(job,'needs_review',result.message,attempted?'Unconfirmed submission':'Form review');
+}
+
+async function run(job,browser,resumed=null){if(jobRequiresApplicantWriting(job))return parkApplicantWriting(db,job);const held=employerHold(db,job);if(held)return set(job,'needs_review',held.message,'Employer application limit');let p=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(job.applicant_id,job.user_id);if(p)p={...p,employment_context:employmentContext(p,job,currentSearchScope(db,job),{annualSalaryTargetCAD:db.prepare('SELECT minimum_cad FROM application_batch_preferences WHERE user_id=? AND applicant_id=? AND enabled=1').get(job.user_id,job.applicant_id)?.minimum_cad}),answers_json:JSON.stringify({...reusableAnswers(db,p),...JSON.parse(job.answers_json||'{}')})};if(!p?.consent||!p.email||!p.resume_path)return set(job,'needs_review','Profile needs consent, email and resume');if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');if(!hostAllowed(job.url))return set(job,'needs_review','Use a supported direct employer application link');if(!resumed&&job.executorAgent==='jobappagent')return runThirdForm(job,p,browser);
+let context=resumed?.context||await browser.newContext({acceptDownloads:false,locale:'en-CA',viewport:{width:1100,height:800}});let page=resumed?.page||await context.newPage();const browserPage=page;browserPage.setDefaultTimeout(15000);if(!resumed&&!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='completion_tracking'").get(job.id))event(job.id,'completion_tracking','Hosted form tracking started before application preparation.');try{
 const recoveryAttempt = !resumed && job.attempts > 0 ? db.prepare('SELECT retries FROM automatic_preparation_recovery WHERE job_id=?').get(job.id)?.retries || 0 : 0;
 const opening = resumed ? await readHostedDocument(page) : await openHostedPosting(page,freshHostedEntry(db,job),{postingUrl:job.url,recoveryAttempt});
 if(opening.issue)return set(job,'needs_review',opening.temporaryOpening || opening.issue.message+' Review this employer page before continuing.','Employer site unavailable');

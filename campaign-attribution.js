@@ -178,7 +178,10 @@ export function campaignAttribution(db,uid){
  // The trusted scheduler writes this table in the same transaction as the intake batch.
  // Older databases and ordinary manual imports carry no such evidence.
  const hasScheduled=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pickle_discovery_batches'").get();
- const scheduled=hasScheduled?`MIN(EXISTS(SELECT 1 FROM pickle_discovery_batches p JOIN funnel_batches b
+ const hasThird=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jobappagent_batches'").get();
+ const scheduledSources=['pickle_discovery_batches',...(hasThird?['jobappagent_batches']:[])].map(name=>
+   "SELECT batch_id,user_id,applicant_id,discovered_at FROM "+name).join(' UNION ALL ');
+ const scheduled=hasScheduled?`MIN(EXISTS(SELECT 1 FROM (${scheduledSources}) p JOIN funnel_batches b
   ON b.id=p.batch_id AND b.user_id=p.user_id AND b.applicant_id=p.applicant_id
   WHERE p.batch_id=f.batch_id AND p.user_id=f.user_id AND p.applicant_id=f.applicant_id AND p.applicant_id=j.applicant_id
   AND julianday(p.discovered_at)<=julianday(j.created_at) AND julianday(p.discovered_at)<=julianday(@receipt)))`:'0';
@@ -186,6 +189,10 @@ export function campaignAttribution(db,uid){
   JOIN jobs j ON j.id=f.job_id AND j.user_id=f.user_id LEFT JOIN campaign_attribution_marks m
   ON m.user_id=f.user_id AND m.target=f.batch_id AND m.kind='batch-source' AND julianday(m.happened_at)<=julianday(@receipt)
   WHERE f.user_id=@uid AND f.job_id=@job AND f.status!='duplicate' HAVING COUNT(*)>0`);
+ const hasAssignments=db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('agent_assignments','employer_receipts')").get().n===2;
+ const assignee=hasAssignments?db.prepare(`SELECT a.agent FROM agent_assignments a JOIN employer_receipts r
+   ON r.job_id=a.job_id AND r.user_id=a.user_id AND r.owner='hosted-worker'
+   WHERE a.user_id=? AND a.job_id=? AND julianday(a.assigned_at)<=julianday(r.attempt_at)`):null;
  const unique=new Map();
  for(const job of entries){
   if(!applicationEvidence({...job,receipt_event:true}).confirmed)continue;
@@ -202,20 +209,24 @@ export function campaignAttribution(db,uid){
   const source=sourcedBy(db,uid,job,events,own,sourceBatch);
   const result=category(events,own,sourceBatch,source);
   const form=formHandler(events,own,result);
+  const agent=result==='independent'&&form==='applypilot'?assignee?.get(uid,job.id)?.agent??null:null;
   const actor=result==='assisted'?(own.length||sourceBatch?.marked?'chatgpt':'unspecified'):undefined;
   const existing=unique.get(key);
   if(existing){
+   if(existing.agent!==agent)existing.agent=null;
    if(existing.sourcedBy!==source)existing.sourcedBy='unknown';
    if(existing.formHandledBy!==form)existing.formHandledBy='unknown';
    if(existing.category!==result){existing.category='unknown';delete existing.assistanceActor;}
    else if(result==='assisted'&&existing.assistanceActor!==actor)existing.assistanceActor='unspecified';
    continue;
   }
-  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result,sourcedBy:source,formHandledBy:form,...(actor?{assistanceActor:actor}:{})});
+  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result,agent,sourcedBy:source,formHandledBy:form,...(actor?{assistanceActor:actor}:{})});
  }
  const receipts=[...unique.values()];
+ const agentConfirmed={og:0,pickle:0,jobappagent:0};
+ for(const row of receipts)if(row.category==='independent'&&row.agent&&Object.hasOwn(agentConfirmed,row.agent))agentConfirmed[row.agent]++;
  const cohort=receipts.slice(0,25);
- return {configured:true,since:anchor.since,historicalSends,historicalConfirmed:confirmedBaseline.size,
+ return {configured:true,agentConfirmed,since:anchor.since,historicalSends,historicalConfirmed:confirmedBaseline.size,
   newConfirmed:receipts.length,totalConfirmed:confirmedBaseline.size+receipts.length,totalSends:historicalSends+receipts.length,
   ...summarize(receipts),receipts:receipts.slice(-50).reverse(),
   milestone:{target:25,confirmed:cohort.length,...summarize(cohort),receipts:cohort}};

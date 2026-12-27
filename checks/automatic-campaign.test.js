@@ -4,6 +4,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {Worker} from 'node:worker_threads';
 import {installCampaignLedger,importCampaignLedger} from '../campaign-ledger.js';
 import {reserveCampaignEmailSlot,recheckImportedCampaignLimit} from '../automatic-campaign.js';
+import {installCampaignAgents,chooseAgentJob,recordAgentClaim} from '../campaign-agents.js';
+import {installFunnel} from '../job-funnel.js';
+import {installPickleSchedule} from '../pickle-schedule.js';
+import {installAutopilot} from '../autopilot.js';
 import {employerHold} from '../employer-limits.js';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -273,13 +277,15 @@ test('Stop is checked before durable reservation; restart cannot grant another a
 });
 
 test('hosted claim progresses with full retained handoffs but never opens two active campaign jobs',()=>{
- const f=fixture();f.db.exec('ALTER TABLE jobs ADD COLUMN discovery_priority DEFAULT 0;ALTER TABLE jobs ADD COLUMN lease_at');for(let n=0;n<21;n++)f.add('j'+n,roles[n%3]);f.start();
+ const f=fixture();f.db.exec("CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u')");
+ installFunnel(f.db);installPickleSchedule(f.db);installCampaignAgents(f.db);installAutopilot(f.db);
+ f.db.exec('ALTER TABLE jobs ADD COLUMN discovery_priority DEFAULT 0;ALTER TABLE jobs ADD COLUMN lease_at');for(let n=0;n<21;n++)f.add('j'+n,roles[n%3]);f.start();
  const source=readFileSync('worker.js','utf8'),start=source.indexOf('function claim(){');
  assert.notEqual(start,-1);
  const end=source.indexOf('\n}',start);
  assert.notEqual(end,-1);
  const code=source.slice(start,end+2);
- const claim=new Function('handoffs','db','ensureFocusedJob','prioritizeApplications','now','event','savedSearchClaimProblem','populateAutomaticCampaign','automaticMember','employerHold','automaticCampaign',code+';return claim;')({full:()=>true},f.db,()=>{},prioritizeApplications,()=>new Date().toISOString(),()=>{},savedSearchClaimProblem,populateAutomaticCampaign,automaticMember,employerHold,automaticCampaign);
+ const claim=new Function('handoffs','db','ensureFocusedJob','prioritizeApplications','now','event','savedSearchClaimProblem','populateAutomaticCampaign','automaticMember','employerHold','automaticCampaign','chooseAgentJob','recordAgentClaim',code+';return claim;')({full:()=>true},f.db,()=>{},prioritizeApplications,()=>new Date().toISOString(),()=>{},savedSearchClaimProblem,populateAutomaticCampaign,automaticMember,employerHold,automaticCampaign,chooseAgentJob,recordAgentClaim);
  const first=claim();assert(first);assert.equal(f.get(first.id).status,'running');assert.equal(claim(),undefined);
  f.db.prepare("UPDATE jobs SET status='needs_review',challenge='Missing personal fact' WHERE id=?").run(first.id);
  const second=claim();assert(second);assert.notEqual(second.id,first.id);assert.equal(f.get(first.id).status,'needs_review');

@@ -56,6 +56,7 @@ import {supported,sameApplication,boundApplication,nativeBoard,nativeReceiptMatc
 import {assessNativePosting} from './native-posting.js';
 import {currentSearchScope,currentScopeAssessment} from './search-scope.js';
 import {rememberAnswers} from './local-state.js';
+import {installMilestoneEmail,sendMilestoneEmails} from './milestone-email.js';
 import {installNotifications,emailConfigured,sendBlockerEmails,sendSubmissionEmails,submissionRecipient} from './notifications.js';
 import {chat} from './assistant.js';
 import {readFile} from 'node:fs/promises';
@@ -66,7 +67,7 @@ import {parseBoards,parseIntent,profileSearchInstruction,runSearch,SEARCH_INTERV
 import {resumeRoles,resumeText} from './resume.js';
 import {answersInbox,saveInboxAnswer} from './answers-inbox.js';
 import {connectionStatus} from './connection-status.js';
-installNotifications(db);installLibrary(db);installDrafts(db);installResearch(db);db.exec('CREATE TABLE IF NOT EXISTS work_focus(user_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,job_id TEXT)');
+installNotifications(db);installMilestoneEmail(db);installLibrary(db);installDrafts(db);installResearch(db);db.exec('CREATE TABLE IF NOT EXISTS work_focus(user_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,job_id TEXT)');
 installArchive(db);installLanguagePolicy(db);installManualSubmitRecords(db);installContinuations(db);installPublicFill(db);installResumeEditor(db);installSavedRecovery(db);installReceiptSync(db);installCoverLetters(db);
 installFunnel(db);let funnelBusy=false;async function funnelTick(){if(funnelBusy)return;funnelBusy=true;try{await processFunnel(db);}catch(error){console.error('Job funnel:',error.message);}finally{funnelBusy=false}}
 const funnelTimer=setInterval(funnelTick,30000);funnelTimer.unref();setTimeout(funnelTick,2000).unref();
@@ -77,7 +78,7 @@ let publicFillBusy=false;
 async function publicFillTick(){if(publicFillBusy)return;publicFillBusy=true;try{await resolvePendingAnswers(db);await fillPendingPublicQuestions(db);await fillPendingFactQuestions(db);}catch(error){console.error('Public answer drafting:',error.message);}finally{publicFillBusy=false;}}
 const publicFillTimer=setInterval(publicFillTick,60000);publicFillTimer.unref();setTimeout(publicFillTick,1500).unref();
 let emailBusy=false;
-const emailTimer=setInterval(async()=>{if(emailBusy)return;emailBusy=true;try{await sendBlockerEmails(db)}catch{console.error('Blocker notification delivery failed')};try{await sendSubmissionEmails(db)}catch{console.error('Submission notification delivery failed')}finally{emailBusy=false}},60000);emailTimer.unref();
+const emailTimer=setInterval(async()=>{if(emailBusy)return;emailBusy=true;try{await sendBlockerEmails(db)}catch{console.error('Blocker notification delivery failed')};try{await sendSubmissionEmails(db)}catch{console.error('Submission notification delivery failed')};try{await sendMilestoneEmails(db)}catch{console.error('Milestone notification delivery failed')}finally{emailBusy=false}},60000);emailTimer.unref();
 // Browser campaigns rely on polling to advance. Hosted campaigns advance in
 // the application worker; dashboard refreshes must not contend for its write lock.
 function dashboardCampaign(uid){

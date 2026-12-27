@@ -59,7 +59,7 @@ import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';import {randomUUID} from 'node:crypto';import {mkdir,writeFile,unlink} from 'node:fs/promises';import {join,resolve,extname} from 'node:path';import {db,event,now,normalizeURL} from './db.js';import {nativeOpenURL} from './form-policy.js';import {readToken,revokeToken} from './auth.js';
 import {installAccounts,allowAuthAttempt,authClientAddress,normalizeEmail,createAccount,loginAccount} from './account-security.js';
 installAccounts(db);authClientAddress({socket:{},headers:{}});
-import {parseBoards,parseIntent,profileSearchInstruction,runSearch,SEARCH_INTERVAL_SECONDS} from './discovery.js';
+import {parseBoards,parseIntent,profileSearchInstruction,runSearch,SEARCH_INTERVAL_SECONDS,DISCOVERY_BACKLOG} from './discovery.js';
 import {resumeRoles,resumeText} from './resume.js';
 import {answersInbox,saveInboxAnswer} from './answers-inbox.js';
 import {connectionStatus} from './connection-status.js';
@@ -307,7 +307,7 @@ if(path==='/api/campaign-discovery'&&req.method==='POST'){
 if(path==='/api/funnel/discovery'&&req.method==='POST'){const x=JSON.parse(await body(req)),result=enableWorldwideDiscovery(db,uid,x.applicant_id);setImmediate(()=>runSearch(result.id,uid).catch(error=>console.error('Worldwide discovery:',error.message)));return send(res,200,result);}
 const funnelRetry=path.match(/^\/api\/funnel\/([a-f0-9-]+)\/retry$/);
 if(funnelRetry&&req.method==='POST'){const result=retryFunnelItem(db,uid,funnelRetry[1]);setImmediate(funnelTick);return send(res,200,result);}
-if(path==='/api/searches'&&req.method==='GET')return send(res,200,{intervalSeconds:SEARCH_INTERVAL_SECONDS,searches:db.prepare('SELECT * FROM searches WHERE user_id=? ORDER BY created_at DESC').all(uid).map(s=>({...s,boards:JSON.parse(s.boards_json),boards_json:undefined,last_result:s.last_result_json?JSON.parse(s.last_result_json):null,last_result_json:undefined}))});
+if(path==='/api/searches'&&req.method==='GET')return send(res,200,{intervalSeconds:SEARCH_INTERVAL_SECONDS,backlog:DISCOVERY_BACKLOG,searches:db.prepare('SELECT * FROM searches WHERE user_id=? ORDER BY created_at DESC').all(uid).map(s=>({...s,boards:JSON.parse(s.boards_json),boards_json:undefined,last_result:s.last_result_json?JSON.parse(s.last_result_json):null,last_result_json:undefined}))});
 if(path==='/api/searches'&&req.method==='POST'){
   const x=JSON.parse(await body(req,1000000)),p=db.prepare('SELECT id FROM applicants WHERE id=? AND user_id=?').get(x.applicant_id,uid);
   if(!p)return send(res,400,{error:'Select your applicant profile'});

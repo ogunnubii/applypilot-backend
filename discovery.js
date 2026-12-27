@@ -1,4 +1,5 @@
-import {autopilotStopped} from './autopilot.js';
+import {runAutomaticSearchTick,pruneExpiredDiscoveryFeeds} from './discovery-schedule.js';
+export {DISCOVERY_BACKLOG} from './discovery-schedule.js';
 import {normalizeSearchScope,scopeIntent,searchPriority,currentSearchScope,searchScopeSignature} from './search-scope.js';
 import {ashbyPosting} from './ashby-posting.js';
 import {supportIntent,remoteCanadaIntent,t4FallbackIntent,refreshSalaryRates} from './support-career.js';
@@ -137,10 +138,24 @@ async function readJSON(url){
  const body=await response.text();if(Buffer.byteLength(body)>limit)throw Error('Job board response too large');return JSON.parse(body);
 }
 async function cachedJSON(url,ttl=60000){
- const hit=feedCache.get(url);if(hit&&Date.now()-hit.at<ttl)return hit.data;
- if(pendingFeeds.has(url))return pendingFeeds.get(url);
- const task=readJSON(url).then(data=>{if(feedCache.size>=3000)feedCache.delete(feedCache.keys().next().value);feedCache.set(url,{at:Date.now(),data});return data;}).finally(()=>pendingFeeds.delete(url));
- pendingFeeds.set(url,task);return task;
+ const hit=feedCache.get(url);
+ if(hit&&Date.now()-hit.at<ttl){
+  hit.ttl=Math.max(hit.ttl,ttl);
+  return hit.data;
+ }
+ const active=pendingFeeds.get(url);
+ if(active){
+  active.ttl=Math.max(active.ttl,ttl);
+  return active.promise;
+ }
+ const request={ttl};
+ request.promise=readJSON(url).then(data=>{
+  if(feedCache.size>=3000&&!feedCache.has(url))feedCache.delete(feedCache.keys().next().value);
+  feedCache.set(url,{at:Date.now(),ttl:request.ttl,data});
+  return data;
+ }).finally(()=>pendingFeeds.delete(url));
+ pendingFeeds.set(url,request);
+ return request.promise;
 }
 export function sourceBatch(boards,cursor=0,size=4){
  if(!boards.length)return {boards:[],next:0};const start=(Math.max(0,Number(cursor)||0))%boards.length,n=Math.min(size,boards.length);
@@ -257,7 +272,7 @@ async function executeSearch(id,userId){
  if(intent.supportCareer){await refreshSalaryRates();intent.minimumCAD=batchPreferences(db,userId)?.minimum_cad||120000;}
  const results=await Promise.allSettled(batch.boards.map(listBoard));
  results.forEach((result,index)=>{if(result.status==='fulfilled')sources.push({source:batch.boards[index],jobs:result.value});else errors.push(batch.boards[index]+': '+String(result.reason?.message).slice(0,150));});
- // Aggregators are supplementary and cached for an hour; direct employer boards rotate every minute.
+ // Aggregators are supplementary and cached for an hour; direct employer boards rotate on successive scans.
  if(!search.source_cursor){const broad=await broadListings(intent);sources.push(...broad.batches);errors.push(...broad.errors);}
  const candidates=sources.flatMap(s=>{scanned+=s.jobs.length;return s.jobs.map(job=>({...job,source:s.source}));})
   .map(job=>({job,assessment:matchAssessment(job,intent,applicant.focus)})).filter(x=>x.assessment.matched)
@@ -322,9 +337,7 @@ async function executeSearch(id,userId){
  return result;
 }
 export async function runDueSearches(){
- // One-second tolerance avoids skipping a minute because of timer jitter.
- const cutoff=new Date(Date.now()-(SEARCH_INTERVAL_SECONDS-1)*1000).toISOString();
- const due=db.prepare('SELECT id,user_id FROM searches WHERE enabled=1 AND (last_run IS NULL OR last_run<?) ORDER BY COALESCE(last_run,created_at),id LIMIT 5').all(cutoff);
- // A stopped autopilot pauses discovery for that account (persisted).
- await Promise.all(due.filter(search=>!autopilotStopped(db,search.user_id)).map(async search=>{try{await runSearch(search.id,search.user_id)}catch(e){console.error('Discovery:',e.message);}}));
+ const time=Date.now();
+ pruneExpiredDiscoveryFeeds(feedCache,pendingFeeds,time);
+ return runAutomaticSearchTick(db,runSearch,time,SEARCH_INTERVAL_SECONDS);
 }

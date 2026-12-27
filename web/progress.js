@@ -282,7 +282,7 @@ async function updateDiscovery(force=false){
  }section.append(controls);
  if(!searches.length){section.append(el('p','No searches enabled. Add a saved search in profile setup.'));return;}
  const latest=searches.filter(s=>s.last_run).sort((a,b)=>b.last_run.localeCompare(a.last_run))[0],result=latest?.last_result;
- section.append(el('p',`${searches.length} enabled search${searches.length===1?'':'es'} · Checks every ${Math.round((data.intervalSeconds||60)/60)} minute(s), rotating employer boards. Newly found matches appear automatically; duplicates are skipped.`));
+ section.append(el('p',`${searches.length} enabled search${searches.length===1?'':'es'} · The worker checks for due searches every ${Math.round((data.intervalSeconds||60)/60)} minute and runs one at a time.${data.backlog?` With ${data.backlog.queuedJobs} or more applications queued for a hosted campaign, its profile is searched at most once every ${Math.round(data.backlog.intervalSeconds/60)} minutes.`:''}`));
  section.append(el('p',latest?`Last check: ${new Date(latest.last_run).toLocaleString()}${result?` · ${result.scanned} postings checked · ${result.added} new matches · ${result.queued} queued`: ' · Results pending'}`:'First check is pending.'));
  section.append(el('p','A check can find zero suitable new jobs. Posted pay and match details also refresh in the background. '+(searches.some(s=>s.auto_queue)?'Automatic searches queue all verified matches. The pipeline setting can also queue every found job.':'Automatic applications are off for these searches.')));
   if(latest?.last_error)section.append(el('p','Some sources could not be checked: '+latest.last_error));

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {installCampaignAttribution,anchorCampaignAttribution,markCampaignContribution,campaignAttribution} from '../campaign-attribution.js';
+import {installCampaignAttribution,anchorCampaignAttribution,markCampaignContribution,campaignAttribution,recordLedgerReceipt} from '../campaign-attribution.js';
 import {registerCampaignLedgerFunctions} from '../campaign-ledger.js';
 
 const before='2025-01-01T00:00:00Z',since='2025-01-02T00:00:00Z',during='2025-01-03T00:00:00Z',after='2025-01-04T00:00:00Z';
@@ -54,6 +54,24 @@ test('operator marks and receipt evidence give disjoint, deduplicated totals sep
   assert.equal(report.newConfirmed,10);assert.equal(report.historicalSends,2);assert.equal(report.totalSends,12);
   assert.equal(campaignAttribution(db,'x').configured,false);
  }finally{db.close();}
+});
+
+test('historical sends earn receipt credit once per opening, including late employer replies',t=>{
+ const {db,job,receipt}=fixture();t.after(()=>db.close());
+ const uuid='25458dd7-018d-4064-87c8-52bc3547ab94';
+ db.prepare("UPDATE campaign_ledger_entries SET req_key=?,posting_key='' WHERE id=1").run(uuid);
+ db.exec("UPDATE campaign_ledger_entries SET outcome='email' WHERE id=2");
+ anchorCampaignAttribution(db,'u','base',since,2);
+ job('renamed',123);db.prepare("UPDATE jobs SET url=?,company='Board slug' WHERE id='renamed'").run('https://jobs.ashbyhq.com/other/'+uuid);
+ receipt('renamed');
+ const score=()=>campaignAttribution(db,'u');
+ assert.equal(score().totalConfirmed,1);assert.equal(score().newConfirmed,0);
+ const ref='https://mail.google.com/mail/u/0/#all/123abcd';
+ assert.throws(()=>recordLedgerReceipt(db,'x',2,ref));
+ recordLedgerReceipt(db,'u',2,ref);recordLedgerReceipt(db,'u',2,ref);
+ assert.equal(score().historicalConfirmed,2);
+ job('later',642);receipt('later');
+ assert.equal(score().totalConfirmed,2);assert.equal(score().newConfirmed,0);
 });
 
 test('public intake cannot set attribution; operator intake adds its mark in the same transaction',async t=>{

@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {resolve} from 'node:path';
-import {anchorCampaignAttribution,campaignAttribution,markCampaignContribution} from './campaign-attribution.js';
+import {anchorCampaignAttribution,campaignAttribution,markCampaignContribution,recordLedgerReceipt} from './campaign-attribution.js';
 import {enrollMilestoneEmail} from './milestone-email.js';
 import {registerCampaignLedgerFunctions} from './campaign-ledger.js';
 
@@ -14,7 +14,10 @@ try{
  if(!user)throw Error('Account not found in this installation.');
  let result;
  if(action==='report')result=campaignAttribution(db,user.id);
- else if(action==='email-milestone'){
+ else if(action==='ledger-receipt'){
+  if(args.length!==2)throw Error('Usage: node campaign-attribution-cli.js ledger-receipt EMAIL ENTRY_ID EMPLOYER_MESSAGE_LINK');
+  result=recordLedgerReceipt(db,user.id,Number(args[0]),args[1]);
+ }else if(action==='email-milestone'){
   if(args.length!==1||args[0]!=='50')throw Error('Usage: node campaign-attribution-cli.js email-milestone EMAIL 50');
   result=enrollMilestoneEmail(db,user.id,50);
  }else if(action==='anchor'){

@@ -1,4 +1,4 @@
-import {HOSTED_DOCUMENT_TIMEOUT} from './hosted-document.js';
+import {HOSTED_DOCUMENT_TIMEOUT,temporaryOpeningFailure} from './hosted-document.js';
 import {randomUUID} from 'node:crypto';
 import {preparationCandidateProblem,rotateTitles} from './preparation-campaign.js';
 import {currentSearchScope} from './search-scope.js';
@@ -231,12 +231,13 @@ export function transientPreparationFailure(message){
 }
 
 function recoverTransientPreparation(db,c,j,m,date){
- if(m.batch_number!==c.current_batch||!['pending','blocked'].includes(m.outcome)||j.status!=='needs_review'||j.challenge!=='Worker error')return null;
+ if(m.batch_number!==c.current_batch||!['pending','blocked'].includes(m.outcome)||j.status!=='needs_review'||!['Worker error','Employer site unavailable'].includes(j.challenge))return null;
  if(j.local_owner||j.handoff_available||j.confirmation||submissionStarted(db,j))return null;
  if(jobRequiresApplicantWriting(j))return {outcome:'blocked',reason:applicantWritingMessage};
  if(db.prepare('SELECT execution_mode FROM applicants WHERE id=? AND user_id=?').get(j.applicant_id,j.user_id)?.execution_mode!=='cloud')return null;
  const failure=db.prepare("SELECT rowid AS failure_id,message FROM events WHERE job_id=? AND type='needs_review' ORDER BY rowid DESC LIMIT 1").get(j.id);
- const cause=transientPreparationFailure(failure?.message);if(!cause)return null;
+ const opening=j.challenge==='Employer site unavailable'?temporaryOpeningFailure(failure?.message):null;
+ const cause=opening?.reason||(j.challenge==='Worker error'&&transientPreparationFailure(failure?.message));if(!cause)return null;
  const problem=memberProblem(db,j,c.executor);if(problem)return {outcome:'blocked',reason:'Automatic recovery held: '+problem};
  // The worker has to close the failed context before another one can be opened.
  if(!db.prepare("SELECT 1 FROM events WHERE job_id=? AND rowid>? AND type='handoff_closed' LIMIT 1").get(j.id,failure.failure_id))return {outcome:'blocked',reason:'Automatic recovery held: closure of the failed browser has not been recorded.'};
@@ -249,7 +250,7 @@ function recoverTransientPreparation(db,c,j,m,date){
   return {outcome:'blocked',reason:'Automatic recovery exhausted: two preparation retries used; other jobs continue.'};
  }
  if(!recovery||recovery.last_failure!==failure.failure_id){
-  const next=new Date(Date.parse(date)+((recovery?.retries||0)?120000:30000)).toISOString();
+  const next=new Date(Math.max(Date.parse(date)+((recovery?.retries||0)?120000:30000),opening?.retryAt||0)).toISOString();
   db.prepare('INSERT INTO automatic_preparation_recovery(job_id,retries,next_at,last_failure) VALUES(?,0,?,?) ON CONFLICT(job_id) DO UPDATE SET next_at=excluded.next_at,last_failure=excluded.last_failure').run(j.id,next,failure.failure_id);
   db.prepare("INSERT INTO events(job_id,at,type,message) VALUES(?,?,'automatic_recovery_scheduled',?)").run(j.id,date,cause+'. A bounded preparation recovery is scheduled for '+next+'. No submission retry is permitted.');
   recovery=db.prepare('SELECT * FROM automatic_preparation_recovery WHERE job_id=?').get(j.id);

@@ -114,6 +114,29 @@ test('automatic preparation recovery waits, respects Stop, preserves history and
  assert.equal(focusAllowsSubmit(f.db,f.get('other')),true);assert.equal(f.get('j').attempts,3);f.db.close();
 });
 
+test('a failed initial employer GET honors Retry-After and is never requeued after a possible submission',()=>{
+ const retryAt='2099-01-01T00:00:00.000Z';
+ for(const marker of ['temporary','attempt','unconfirmed','ordinary-error']){
+  const f=fixture();f.add('j');f.start();
+  const message=marker==='ordinary-error'?'Employer site temporarily unavailable (HTTP 503). This is not an application confirmation.':'The initial employer page returned HTTP 503 before form preparation. Retry after '+retryAt+'.';
+  failBeforeSubmit(f,{message});
+  f.db.exec("UPDATE jobs SET challenge='Employer site unavailable'");
+  if(marker==='attempt')f.db.exec("INSERT INTO autonomous_attempts VALUES('j','hosted-worker','2026')");
+  if(marker==='unconfirmed')f.db.exec("INSERT INTO events VALUES('j','2026','submission_started','Unconfirmed click')");
+  populateAutomaticCampaign(f.db,'u');
+  const recovery=f.db.prepare('SELECT next_at FROM automatic_preparation_recovery WHERE job_id=?').get('j');
+  assert.equal(recovery?.next_at,marker==='temporary'?retryAt:undefined,marker);
+  assert.equal(f.get('j').status,'needs_review');
+  if(recovery){
+   f.db.exec("UPDATE automatic_preparation_recovery SET next_at='2000'");populateAutomaticCampaign(f.db,'u');
+   assert.equal(f.get('j').status,'queued');
+   assert.equal(f.db.prepare('SELECT count(*) AS n FROM autonomous_attempts').get().n,0);
+  }
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM events WHERE type='submitted'").get().n,0);
+  f.db.close();
+ }
+});
+
 test('recovery excludes unknown errors, validation, declarations, security and all submission or ownership evidence',()=>{
  for(const message of ['Worker stopped: locator.click: Timeout 5000ms exceeded.','Worker stopped: Target page, context or browser has been closed','Worker stopped: page.goto: net::ERR_CERT_AUTHORITY_INVALID','Worker stopped: page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE','Missing required fields: Salary','Your application submission was flagged as possible spam.'])assert.equal(transientPreparationFailure(message),'');
  assert(transientPreparationFailure('Worker stopped: page.goto: net::ERR_CONNECTION_RESET at https://example.test'));

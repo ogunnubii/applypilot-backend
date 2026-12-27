@@ -47,9 +47,10 @@ globalThis.ApplyPilotPickle = (() => {
     const save = element('button', 'Run this search daily');
     const stop = element('button', 'Turn off daily search');
     const reload = element('button', 'Reload daily search');
-    for (const button of [save, stop, reload]) button.type = 'button';
+    const rotate = element('button', 'Search across employers every 15 minutes');
+    for (const button of [save, stop, reload, rotate]) button.type = 'button';
     stop.hidden = reload.hidden = true;
-    daily.append(summary, element('p', 'ApplyPilot can search once a day and add new openings for screening.'), dailyInfo, save, stop, reload, dailyStatus);
+    daily.append(summary, element('p', 'Schedule one employer daily or rotate through employer boards every 15 minutes. Matching openings go to ApplyPilot for screening.'), dailyInfo, save, stop, reload, dailyStatus, rotate);
     panel.replaceChildren(title, description, form, daily, status, retry, resultSource, results, source);
     panel.hidden = false;
 
@@ -59,18 +60,22 @@ globalThis.ApplyPilotPickle = (() => {
     function updateControls() {
       employer.disabled = query.disabled = search.disabled = !hasEmployers || searching || imports > 0;
       save.disabled = !schedule || scheduleBusy || !hasEmployers;
+      rotate.disabled = save.disabled;
       stop.disabled = !schedule?.enabled || scheduleBusy;
       reload.disabled = scheduleBusy;
     }
 
     function renderSchedule() {
-      summary.textContent = schedule.enabled ? 'Daily search · On' : 'Daily search · Off';
-      save.textContent = schedule.enabled ? 'Update daily search from the fields above' : 'Run this search daily';
+      const rotating = schedule.mode === 'rotation' && schedule.enabled;
+      summary.textContent = rotating ? 'Employer rotation · On' : (schedule.enabled ? 'Daily search · On' : 'Daily search · Off');
+      save.textContent = rotating ? 'Switch to this employer daily' : (schedule.enabled ? 'Update daily search from the fields above' : 'Run this search daily');
+      stop.textContent = rotating ? 'Turn off employer rotation' : 'Turn off daily search';
       stop.hidden = !schedule.enabled;
       const lines = [];
       if (schedule.enabled) {
         const name = employerNames.get(schedule.employer) || schedule.employer;
-        lines.push([name, schedule.query].filter(Boolean).join(' · '));
+        if (rotating) lines.push('Checks one of '+schedule.employerCount+' employers every 15 minutes.');
+        else lines.push([name, schedule.query].filter(Boolean).join(' · '));
       }
       const runTime = value => {
         if (!value) return '';
@@ -92,14 +97,15 @@ globalThis.ApplyPilotPickle = (() => {
     async function requestSchedule(change) {
       if (scheduleBusy || !isCurrent()) return;
       scheduleBusy = true; reload.hidden = true; updateControls();
-      dailyStatus.textContent = change ? 'Saving daily search…' : 'Loading daily search…';
+      dailyStatus.textContent = change ? 'Saving search schedule…' : 'Loading search schedule…';
       try {
         const data = change ? await api('/pickle/schedule', 'POST', change) : await api('/pickle/schedule');
         if (!isCurrent()) return;
         if (typeof data?.enabled !== 'boolean') throw Error('The server returned an incomplete schedule.');
         schedule = data;
         renderSchedule();
-        dailyStatus.textContent = change ? (schedule.enabled ? 'Daily search saved.' : 'Daily search turned off.') : '';
+        const label = schedule.mode === 'rotation' ? 'Employer rotation' : 'Daily search';
+        dailyStatus.textContent = change ? label + (schedule.enabled ? ' saved.' : ' turned off.') : '';
       } catch (error) {
         if (!isCurrent()) return;
         schedule = null;
@@ -113,7 +119,10 @@ globalThis.ApplyPilotPickle = (() => {
       }
     }
     save.onclick = () => {
-      if (!save.disabled) return requestSchedule({enabled:true, ...criteria()});
+      if (!save.disabled) return requestSchedule({enabled:true, ...criteria(), ...(schedule.mode==='rotation'?{mode:'daily'}:{})});
+    };
+    rotate.onclick = () => {
+      if (!rotate.disabled) return requestSchedule({enabled:true, ...criteria(), mode:'rotation'});
     };
     stop.onclick = () => {
       if (!stop.disabled) return requestSchedule({enabled:false, employer:schedule.employer, query:schedule.query});

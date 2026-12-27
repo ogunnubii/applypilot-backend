@@ -47,7 +47,7 @@ export async function sendMilestoneEmails(db,{env=process.env,fetchImpl=fetch,ti
     }
     if (row.state === 'watching') {
       const score = campaignAttribution(db,row.user_id);
-      if (!score.configured || score.totalSends < row.threshold) continue;
+      if (!score.configured || score.totalConfirmed < row.threshold) continue;
       db.prepare("UPDATE campaign_milestone_emails SET state='ready' WHERE user_id=? AND threshold=? AND state='watching'").run(...identity);
     }
     if (!configured) continue;

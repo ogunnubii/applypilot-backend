@@ -111,3 +111,20 @@ test('the funnel preserves only native Ashby application entries for the same em
   assert.equal(metadata.foundVia,'job-funnel');assert.equal(metadata.ashbyListedApplicationUrl,source==='native'?form:undefined);
  }
 });
+
+test('when rediscovered, legacy generic exclusions are screened once without reopening closed, duplicate or newly excluded rows',async()=>{
+ const links=[801,802,803,804].map(url).join('\n');
+ createFunnelBatch(db,'other',{applicant_id:'q',links});
+ const oldMessage='Role is outside the requested technology and IT categories.';
+ const mark=db.prepare('UPDATE funnel_items SET status=?,message=? WHERE url=?');
+ for(const [n,status] of [[801,'excluded'],[802,'closed'],[803,'duplicate'],[804,'excluded']])mark.run(status,oldMessage,url(n));
+ const read=n=>db.prepare('SELECT status,job_id,title,company,message FROM funnel_items WHERE url=?').get(url(n));
+ createFunnelBatch(db,'other',{applicant_id:'q',links});
+ assert.equal(read(801).status,'pending');assert.equal(read(802).status,'closed');assert.equal(read(803).status,'duplicate');
+ await processFunnel(db,{resolve:async value=>({...posting(value),id:'employer-id',title:value===url(801)?'Nurse':'DevSecOps Engineer',
+  location:value===url(801)?'Toronto, Canada':'',remote:false})});
+ assert.equal(read(801).status,'excluded');assert.match(read(801).message,/title/i);assert.equal(read(801).job_id,null);
+ assert.equal(read(804).status,'review');assert.match(read(804).message,/location/i);assert.equal(read(804).title,'DevSecOps Engineer');
+ createFunnelBatch(db,'other',{applicant_id:'q',links});
+ assert.equal(read(801).status,'excluded');assert.equal(read(804).status,'review');
+});

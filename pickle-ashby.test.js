@@ -46,3 +46,12 @@ test('bounds output, rejects other boards before network and keeps mixed-case of
   assert.equal(r.total,30);assert.equal(r.jobs.length,20);
   assert.equal(r.jobs[0].url,'https://jobs.ashbyhq.com/Cohere/'+requisition(0));
 });
+
+test('preserves an employer-listed Canadian location nested in a secondary postal address',async()=>{
+  const posting=row(1,{secondaryLocations:[
+    {location:'Remote',address:{postalAddress:{addressCountry:'United States'}}},
+    {location:'Toronto',address:{postalAddress:{addressCountry:'Canada'}}}
+  ]});
+  const {jobs}=await searchPickleAshby('docker','Platform',async()=>[posting]);
+  assert.match(jobs[0].location,/Toronto; Canada/);
+});

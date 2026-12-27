@@ -17,10 +17,12 @@ function fixture(t){
     CREATE TABLE events(job_id,at,type,message);
     CREATE TABLE funnel_batches(id,user_id,created_at);
     CREATE TABLE funnel_items(user_id,job_id,batch_id,status);
+    CREATE TABLE campaign_ledger_entries(id INTEGER PRIMARY KEY,user_id,lane,employer_key,role_key,req_key,posting_key,outcome);
     CREATE TABLE searches(id,user_id,applicant_id);`);
   installAccountPolicy(db);installCampaignAttribution(db);registerCampaignLedgerFunctions(db);installMilestoneEmail(db);
   db.exec("INSERT INTO public_account_security VALUES('owner','2025-01-01'),('second',NULL)");
   const baseline=Array.from({length:25},(_,i)=>['baseline','role'+i,'','greenhouse:baseline:'+i]);
+  for(const row of baseline)db.prepare("INSERT INTO campaign_ledger_entries(user_id,lane,employer_key,role_key,req_key,posting_key,outcome) VALUES('owner','base',?,?,?,?,'portal')").run(...row);
   db.prepare("INSERT INTO campaign_attribution_baselines VALUES('owner','2025-01-01','base',?)").run(JSON.stringify(baseline));
   function application(i,{jobId='j'+i,confirmed=true}={}){
     db.prepare("INSERT INTO jobs VALUES(?,'owner','profile',?,'Independent employer',?,?,'2025-02-01')").run(
@@ -61,6 +63,16 @@ test('pending delivery reuses the same provider key and frozen payload across wo
   assert.equal(calls[0].headers['Idempotency-Key'],request.headers['Idempotency-Key']);
   assert.equal(calls[0].body,request.body);
   assert.equal(db.prepare('SELECT state FROM campaign_milestone_emails').get().state,'sent');
+});
+
+test('sent email without an employer receipt cannot trigger the 50-confirmation email',async t=>{
+ const {db,application,calls,tick}=fixture(t);
+ db.exec("UPDATE campaign_ledger_entries SET outcome='email' WHERE id=1");
+ for(let i=0;i<25;i++)application(i);
+ enrollMilestoneEmail(db,'owner');
+ await tick();assert.equal(calls.length,0);
+ application(25);
+ await tick();assert.equal(calls.length,1);
 });
 
 test('a possible send outside the provider key lifetime waits for review',async t=>{

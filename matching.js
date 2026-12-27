@@ -1,4 +1,4 @@
-import {scopeLocationAllowed} from './search-scope.js';
+import {scopeLocationAllowed,scopedWorkEligibility} from './search-scope.js';
 import {supportAssessment,supportRole} from './support-career.js';
 import {technologyRole} from './tech-search.js';
 // Deterministic matching: no model calls or Work credits.
@@ -12,6 +12,16 @@ const groups = [
 const clean = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const phrase = (s,p) => (` ${s} `).includes(` ${p} `);
 const roleGroup=value=>groups.find(group=>group.some(alias=>phrase(clean(value),alias)));
+// Normalize only known engineering specialties, leaving the original title
+// intact for exact matches, seniority and conflicting job functions.
+function engineeringTitle(title){
+ return title.replace(/\bdev[ ]?sec[ ]?ops\b/g,'devops')
+  .replace(/\b(?:software engineer|swe)(?: (?:i{1,3}|iv|[1-4]))? (?:cloud )?infra(?:structure)?\b(?! (?:security|sales|marketing|recruiting)\b)/g,'$& infrastructure engineer');
+}
+function inRequestedFamily(role,title){
+ const group=roleGroup(role);
+ return !!group&&group.some(alias=>phrase(title,alias));
+}
 const advancedLevel=/\b(?:director|vice president|vp|head|manager|lead|senior|sr|staff|principal)\b/g;
 const earlyCareer=/\b(?:intern|internship|student|co op|apprentice)\b/;
 const occupationHead=/\b(?:engineer|administrator|manager|operator|specialist|analyst|nurse|accountant)\b/g;
@@ -35,15 +45,22 @@ export function locationPriority(job){
  if(['canada','ontario','vancouver','british columbia','montreal','quebec','ottawa','calgary','alberta','waterloo','winnipeg','halifax','edmonton','saskatchewan','manitoba','new brunswick','nova scotia','newfoundland'].some(x=>phrase(location,x)))return 4;
  return 5;
 }
-export function matches(job,intent){
- const title=clean(job.title), location=clean(job.location);
- const roleMatch=intent.supportCareer?supportRole(job.title):intent.broadTech?technologyRole(job.title):intent.roles.some(role=>{
-  const r=clean(role);
-  if(phrase(title,r)) return true;
-  const group=roleGroup(r);return !!group&&group.some(x=>phrase(title,x));
+function matchesTitle(job,intent){
+ if(intent.supportCareer)return supportRole(job.title);
+ if(intent.broadTech)return technologyRole(job.title);
+ const title=clean(job.title),familyTitle=engineeringTitle(title);
+ return intent.roles.some(role=>{
+  const requested=clean(role);
+  return !!requested&&(phrase(title,requested)||phrase(familyTitle,requested)||inRequestedFamily(role,familyTitle));
  });
- if(!roleMatch)return false;
- if(intent.scope)return scopeLocationAllowed(job,intent.scope);
+}
+function matchesLocation(job,intent){
+ const location=clean(job.location);
+ if(intent.scope){
+  if(scopeLocationAllowed(job,intent.scope))return true;
+  // A posted sponsorship offer must satisfy the applicant's explicit foreign-work scope.
+  return intent.scope.foreignSponsorship===true&&scopedWorkEligibility(job,intent.scope).eligible;
+ }
  if(intent.locationOrder==='york-toronto-gta-remote-canada-worldwide')return true;
  const remote=job.remote===true||phrase(location,'remote')||phrase(location,'home based');
  if(intent.remote && !remote)return false;
@@ -69,18 +86,24 @@ export function matches(job,intent){
  return true;
 }
 
+export function matches(job,intent){
+ return matchesTitle(job,intent)&&matchesLocation(job,intent);
+}
+
 // Discovery can retain a comparable title for review, while automatic
 // submission requires a direct title/family match and a known-compatible
 // location. Leadership and early-career variants are automatic only when the
 // applicant explicitly requested that level.
 export function matchAssessment(job,intent,profileFocus=''){
- const matched=matches(job,intent);if(!matched)return {matched:false,strong:false,score:0};
+ if(!matchesTitle(job,intent))return {matched:false,strong:false,score:0,mismatch:'title'};
+ if(!matchesLocation(job,intent))return {matched:false,strong:false,score:0,mismatch:'location'};
  if(intent.supportCareer)return {...supportAssessment(job),locationPriority:locationPriority(job)};
  const title=clean(job.title),requested=intent.roles.map(clean),profile=clean(profileFocus);
  if(intent.broadTech){const infrastructure=/devops|sre|site reliability|platform|infrastructure|cloud|sysadmin|systems|architecture|architect/.test(title),junior=/\b(?:intern|internship|graduate|junior)\b/.test(title);return {matched:true,strong:!junior,score:junior?55:infrastructure?96:84,locationPriority:locationPriority(job)};}
- const titleLevels=tokens(title,advancedLevel),titleHeads=tokens(title,occupationHead),titleFunctions=tokens(title,functionConflict),titleQualifications=tokens(title,qualificationConflict);
+ const familyTitle=engineeringTitle(title);
+ const titleLevels=tokens(title,advancedLevel),titleHeads=tokens(familyTitle,occupationHead),titleFunctions=tokens(title,functionConflict),titleQualifications=tokens(title,qualificationConflict);
  const candidates=requested.map(role=>{
-  const exact=!!role&&phrase(title,role),group=roleGroup(role),family=!!group&&group.some(alias=>phrase(title,alias));if(!exact&&!family)return null;
+  const exact=!!role&&(phrase(title,role)||phrase(familyTitle,role)),family=inRequestedFamily(role,familyTitle);if(!exact&&!family)return null;
   const roleLevels=tokens(role,advancedLevel),roleHeads=tokens(role,occupationHead),roleFunctions=tokens(role,functionConflict),roleQualifications=tokens(role,qualificationConflict);
   const levelMismatch=[...titleLevels].some(level=>!roleLevels.has(level))||[...roleLevels].some(level=>!titleLevels.has(level))||earlyCareer.test(title)!==earlyCareer.test(role);
   const compatibleHead=[...titleHeads].some(head=>roleHeads.has(head))||safeHeadAlias(role,title);

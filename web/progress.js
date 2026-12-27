@@ -515,6 +515,7 @@ function renderAutomaticCampaign(c={},preparation={}){
  box.replaceChildren(el('h2',manual?'Preparation only · you click Submit':'Automatic applications · batches of 20'));
  box.append(el('p',manual?'ApplyPilot prepares fresh eligible forms using your saved facts and AI. Final Submit stays with you. Up to three filled forms stay live for 12 hours; submitting frees a place for the next form. Unknown required facts defer that job. Previous attempts stay protected.':(c.executor==='browser'?'Your connected browser':'The hosted worker')+' selects fresh eligible jobs using your saved search, pay target and approved facts. It prepares and submits supported forms automatically. Employer receipts determine success. Unknown facts, verification and declarations remain blocked; previous attempts are never retried.'));
  if(c.id){
+  if(Number.isInteger(c.campaignConfirmed))box.append(el('strong',c.campaignConfirmed+' unique applications confirmed by employer receipts'));
   box.append(el('p',(c.enabled?'Active':'Stopped')+' · Batch '+c.current_batch+' · '+c.selected+'/20 selected · '+c.settled+' settled.'));
   if(manual)box.append(el('p',String(c.ready||0)+' filled forms available for your Submit click. Counts below include previous batches.'));
   const counts=el('div');counts.className='completion-grid';

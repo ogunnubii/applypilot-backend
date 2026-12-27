@@ -62,7 +62,7 @@ test('a held form, recorded intent, terminal state, local owner or employer-auth
 test('the hosted worker uses this URL solely to open a fresh browser, and discovery keeps its canonical key',()=>{
  const worker=readFileSync(new URL('../worker.js',import.meta.url),'utf8');
  const discovery=readFileSync(new URL('../discovery.js',import.meta.url),'utf8');
- assert.match(worker,/resumed \? await readHostedDocument\(page\) : await openHostedPosting\(page,freshHostedEntry\(db,job\)\)/);
+ assert.match(worker,/resumed \? await readHostedDocument\(page\) : await openHostedPosting\(page,freshHostedEntry\(db,job\),\{postingUrl:job.url,recoveryAttempt\}\)/);
  assert.match(discovery,/if\(existing&&!supplemental\)saveMetadata\(existing.id,metadata,job\)/);
  assert.match(discovery,/if\(result.changes\)\{saveMetadata\(jobId,metadata,job\)/);
  assert.match(discovery,/String\(job.company\).slice\(0,200\),url,url,/);

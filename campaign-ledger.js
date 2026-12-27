@@ -151,6 +151,10 @@ export function previewCampaignLedger(csv) {
 function nativeMatches(company, title, url, employer, role, requisition, posting) {
   const nativePosting = postingIdentity(url);
   if (posting && nativePosting === posting) return 2;
+  // Some imported Ashby records have only the posting UUID and an employer's
+  // legal name. The board can display a different name for the same posting.
+  if (!posting && nativePosting.startsWith('ashby:') && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(requisition)
+    && nativePosting.split(':').at(-1) === norm(requisition)) return 2;
   if (labelKey(companyKey, company) !== employer) return 0;
   const id = nativePosting && !nativePosting.startsWith('url:') && nativePosting.split(':').at(-1);
   if (id && requisition && norm(requisition).split(/\s+/).includes(id)) return 2;

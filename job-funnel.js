@@ -26,7 +26,18 @@ export function createFunnelBatch(db,userId,{applicant_id,links},operatorReferen
  db.exec(nested?'SAVEPOINT create_funnel_batch':'BEGIN IMMEDIATE');try{
   db.prepare('INSERT INTO funnel_batches(id,user_id,applicant_id,created_at,received,repeated,rejected) VALUES(?,?,?,?,?,?,?)').run(id,userId,profile.id,now,parsed.links.length,0,parsed.rejected.length);
   if(operatorReference!==undefined)markCampaignContribution(db,userId,'batch-source',id,operatorReference,now);
-  for(const url of parsed.links){const result=db.prepare('INSERT OR IGNORE INTO funnel_items(id,batch_id,user_id,applicant_id,url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),id,userId,profile.id,url,now,now);if(result.changes)added++;else repeated++;}
+  const rediscovered=db.prepare(`UPDATE funnel_items SET status='pending', attempts=0, lease_at=NULL,
+    next_attempt_at=NULL, updated_at=?, message='Rechecking this posting against the current role and location filters.'
+    WHERE user_id=? AND applicant_id=? AND url=? AND status='excluded' AND job_id IS NULL
+    AND message='Role is outside the requested technology and IT categories.'`);
+  for(const url of parsed.links){
+   const result=db.prepare('INSERT OR IGNORE INTO funnel_items(id,batch_id,user_id,applicant_id,url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),id,userId,profile.id,url,now,now);
+   if(result.changes){added++;continue;}
+   // Keep the original work item and attribution. Only a legacy generic exclusion
+   // can be re-screened once, when a source actually rediscovers its URL.
+   rediscovered.run(now,userId,profile.id,url);
+   repeated++;
+  }
   db.prepare('UPDATE funnel_batches SET received=?,repeated=? WHERE id=?').run(added,repeated,id);db.exec(nested?'RELEASE create_funnel_batch':'COMMIT');return {id,added,repeated,rejected:parsed.rejected.length,reasons:[...new Set(parsed.rejected.map(r=>r.reason))]};
  }catch(error){db.exec(nested?'ROLLBACK TO create_funnel_batch; RELEASE create_funnel_batch':'ROLLBACK');throw error;}
 }
@@ -92,7 +103,15 @@ export async function processFunnel(db,{resolve=resolveFunnelPosting,limit=5,clo
    const intent=scope?scopeIntent(scope):parseIntent(prefs?supportSearchInstruction(db,item.user_id,p.id):WORLDWIDE_TECH_INSTRUCTION);
    const metadata={...jobIntelligence(job,{...intent,minimumCAD:prefs?.minimum_cad},p.focus),foundVia:'job-funnel'};
    if(prefs&&(!metadata.supportCareer?.strong||!metadata.salaryTarget?.eligible)){finish('excluded',metadata.salaryTarget?.reason||'Outside support-career preferences');continue;}
-   if(!metadata.matched){finish('excluded','Role is outside the requested technology and IT categories.');continue;}
+   if(!metadata.matched){
+    const identity={title:job.title,company:job.company};
+    if(metadata.mismatch==='location'){
+     const reason=metadata.eligibility.eligible?'The posting is outside the saved locations.':metadata.eligibility.reason;
+     const unknownLocation=!job.location?.trim()||/^(?:unknown|unspecified|not (?:listed|specified)|n\/a)$/i.test(job.location.trim());
+     finish(unknownLocation?'review':'excluded',unknownLocation?'Employer location could not be verified.':reason,identity);
+    }else finish('excluded','The employer title does not match the requested roles.',identity);
+    continue;
+   }
    if(!metadata.eligibility.eligible){finish('review',metadata.eligibility.reason);continue;}
    const url=safeFunnelURL(job.url),id=randomUUID(),at=clock();
    const entry=listedAshbyApplicationUrl(url,job.ashbyListedApplicationUrl,job.company);

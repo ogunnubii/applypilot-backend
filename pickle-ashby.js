@@ -3,9 +3,9 @@ import {roleFit} from './search-scope.js';
 import {technologyRole} from './tech-search.js';
 
 export const pickleAshbyBoards=Object.freeze([
-  Object.freeze({id:'cohere',name:'Cohere',kind:'ashby'}),
-  Object.freeze({id:'docker',name:'Docker',kind:'ashby'})
-]);
+  ['cohere','Cohere'], ['docker','Docker'], ['ashby','Ashby'], ['baseten','Baseten'],
+  ['lightspeedhq','Lightspeed'], ['remarcable-inc','Remarcable'], ['homebase','Homebase'], ['workos','WorkOS']
+].map(([id,name])=>Object.freeze({id,name,kind:'ashby'})));
 const terms=text=>String(text||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/ +/).filter(Boolean);
 const devopsFamily={roles:['DevOps Engineer'],includeRelatedRoles:true};
 const canada=/\b(?:Canada|Toronto|GTA|Mississauga|Montr[eé]al|Waterloo|Ottawa|Calgary|Edmonton)\b/i;
@@ -48,7 +48,7 @@ export async function searchPickleAshby(employer,query,read=publicBoard){
     seen.add(identity);
     const normalized=ashbyPosting(raw,board.id);
     const second=Array.isArray(raw.secondaryLocations)?raw.secondaryLocations:[];
-    const countries=[raw.address?.postalAddress?.addressCountry,...second.map(x=>x?.address?.addressCountry)];
+    const countries=[raw,...second].map(place=>place?.address?.postalAddress?.addressCountry??place?.address?.addressCountry);
     let location=normalized.location;
     if(!/\bCanada\b/i.test(location)&&countries.some(x=>typeof x==='string'&&/^(?:CA|CAN|Canada)$/i.test(x))){
       location=[location,'Canada'].filter(Boolean).join('; ');

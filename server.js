@@ -83,8 +83,12 @@ const emailTimer=setInterval(async()=>{if(emailBusy)return;emailBusy=true;try{aw
 // the application worker; dashboard refreshes must not contend for its write lock.
 function dashboardCampaign(uid){
  const campaign=automaticCampaign(db,uid);
- if(campaign?.enabled&&campaign.executor==='browser')return populateAutomaticCampaign(db,uid);
- return automaticSnapshot(db,uid);
+ const snapshot=campaign?.enabled&&campaign.executor==='browser'?populateAutomaticCampaign(db,uid):automaticSnapshot(db,uid);
+ if(snapshot.id){
+  const receipts=campaignAttribution(db,uid);
+  if(receipts.configured)snapshot.campaignConfirmed=receipts.totalConfirmed;
+ }
+ return snapshot;
 }
 const factsDiagnosticRuns=new Map();
 const origin=process.env.PUBLIC_ORIGIN;if(!origin)throw Error('Set PUBLIC_ORIGIN');const uploadDir=resolve(process.env.UPLOAD_DIR||'./data/resumes');const limit=6*1024*1024;

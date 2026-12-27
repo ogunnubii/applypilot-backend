@@ -143,6 +143,21 @@ test('only explicit controls update the saved daily criteria and turn them off',
     {enabled:true,employer:'td',query:'Platform'},{enabled:false,employer:'td',query:'Platform'}]);
 });
 
+test('the owner can enable a rotation from the dashboard and see its cadence',async()=>{
+  const {panel,mount}=fixture(), changes=[];
+  await mount(panel,async (path,method,body)=>{
+    if(path==='/pickle/preview')return defaults;
+    if(method!=='POST')return off;
+    changes.push({...body});
+    return {...body,employerCount:16};
+  },()=>true);
+  const daily=panel.children[3];
+  await daily.children.at(-1).onclick();
+  assert.deepEqual(changes,[{enabled:true,employer:'td',query:'DevOps',mode:'rotation'}]);
+  assert.equal(daily.children[0].textContent,'Employer rotation · On');
+  assert.match(daily.children[2].textContent,/16 employers every 15 minutes/);
+});
+
 test('a slow or unavailable schedule leaves the one-off search usable and can be reloaded',async()=>{
   const {panel,mount}=fixture(), gate=Promise.withResolvers();
   let scheduleCalls=0;

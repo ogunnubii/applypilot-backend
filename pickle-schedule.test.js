@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pickleEmployers} from './pickle-engine.js';
 
 const dir=mkdtempSync(join(tmpdir(),'pickle-schedule-test-'));
 process.env.DATABASE_PATH=join(dir,'fixture.sqlite');
 const {db}=await import('./db.js');
-const {installFunnel}=await import('./job-funnel.js');
+const {createFunnelBatch,installFunnel}=await import('./job-funnel.js');
 const {installAutomaticCampaign}=await import('./automatic-campaign.js');
 const {installPickleSchedule,getPickleSchedule,setPickleSchedule,runPickleScheduleTick}=await import('./pickle-schedule.js');
 installFunnel(db);
@@ -103,4 +104,75 @@ test('a provenance write failure rolls back the native batch and its links, with
     assert.match(status.lastMessage,/did not finish/);
     assert.equal(await runPickleScheduleTick(db,{clock,search:()=>assert.fail()}),null);
   } finally {db.exec('DROP TRIGGER refuse_test_provenance');}
+});
+
+test('an existing daily schedule can opt into a persistent, bounded employer rotation without other owners changing',async()=>{
+  const uid='rotating';owner(uid);owner('daily-neighbor');
+  for (const id of [uid,'daily-neighbor']) {
+    setPickleSchedule(db,id,{...config,employer:'cohere'},clock);
+    db.prepare('UPDATE pickle_schedules SET next_run_at=? WHERE user_id=?')
+      .run(new Date(time+DAY).toISOString(),id);
+  }
+  const interval=15*60*1000, start=time;
+  const rotation={enabled:true,mode:'rotation'};
+  const upgraded=setPickleSchedule(db,uid,rotation,clock);
+  assert.equal(upgraded.mode,'rotation');
+  assert.equal(upgraded.employer,'cohere');
+  assert.equal(upgraded.nextRunAt,new Date(start).toISOString());
+  const requests=[];
+  const fixtureJob={company:'Docker',title:'Senior DevOps Engineer',location:'Toronto, ON',
+    url:'https://jobs.ashbyhq.com/docker/b4444444-4444-4444-8444-444444444444'};
+  const search=async request=>{
+    requests.push(request);
+    if(requests.length===1)throw Error('upstream temporarily unavailable');
+    return {jobs:[fixtureJob,fixtureJob]};
+  };
+  await assert.rejects(runPickleScheduleTick(db,{clock,search}),/temporarily unavailable/);
+  assert.deepEqual(requests[0],{employer:'cohere',query:'DevOps'});
+  for(let index=1;index<=pickleEmployers.length;index++) {
+    time=start+index*interval-1;
+    assert.equal(await runPickleScheduleTick(db,{clock,search}),null);
+    time+=1;
+    // Reinstalling on a restart or saving the same settings may not rewind the cursor.
+    installPickleSchedule(db);
+    setPickleSchedule(db,uid,rotation,clock);
+    const outcome=await runPickleScheduleTick(db,{clock,search});
+    assert.equal(outcome.added,index===1?1:0);
+  }
+  assert.equal(new Set(requests.slice(0,-1).map(r=>r.employer)).size,pickleEmployers.length);
+  assert.equal(requests.at(-1).employer,'cohere');
+  assert.notEqual(requests.at(-1).query,'DevOps');
+  assert.deepEqual(db.prepare('SELECT employer,query FROM pickle_discovery_batches WHERE user_id=?').get(uid),
+    Object.assign(Object.create(null),requests[1]));
+  assert.equal(count('funnel_items',uid),1);
+  assert.equal(count('campaign_attribution_marks',uid),0);
+  assert.equal(getPickleSchedule(db,'daily-neighbor',clock).mode,'daily');
+  assert.equal(getPickleSchedule(db,'daily-neighbor',clock).nextRunAt,new Date(start+DAY).toISOString());
+  setPickleSchedule(db,uid,{enabled:false},clock);
+  time+=interval;
+  assert.equal(await runPickleScheduleTick(db,{clock,search}),null);
+});
+
+test('only explicit global remote locations advance and rediscovered legacy exclusions return to screening once',async()=>{
+  const uid='worldwide';owner(uid);setPickleSchedule(db,uid,config,clock);
+  const original=job('legacy'), worldwide={...job('global','Worldwide'),remote:true};
+  const old=createFunnelBatch(db,uid,{applicant_id:applicant(uid),links:original.url});
+  db.prepare("UPDATE funnel_items SET status='excluded',message='Role is outside the requested technology and IT categories.' WHERE batch_id=?").run(old.id);
+  const found=[{...job('except','Remote Worldwide (excluding Canada)'),remote:true},
+    {...job('usonly','Remote US only'),remote:true},{...job('regional','Remote, anywhere in the US'),remote:true},
+    job('unknown','4 locations'),job('remote','Remote'),worldwide,original];
+  const clockNow=()=>time;
+  const opts={clock:clockNow,search:async()=>({jobs:found})};
+  assert.equal((await runPickleScheduleTick(db,opts)).added,1);
+  const rows=db.prepare('SELECT url,status,batch_id FROM funnel_items WHERE user_id=? ORDER BY url').all(uid);
+  assert.deepEqual(rows.map(row=>row.url),[worldwide.url,original.url].sort());
+  assert.equal(rows.find(row=>row.url===original.url).batch_id,old.id);
+  assert.ok(rows.every(row=>row.status==='pending'));
+  db.prepare("UPDATE funnel_items SET status='excluded',message='The employer title does not match the requested roles.' WHERE url=?").run(original.url);
+  const countBefore=count('pickle_discovery_batches',uid);
+  db.prepare('UPDATE pickle_schedules SET next_run_at=? WHERE user_id=?').run(new Date(time).toISOString(),uid);
+  assert.equal((await runPickleScheduleTick(db,opts)).added,0);
+  assert.equal(count('pickle_discovery_batches',uid),countBefore);
+  assert.equal(db.prepare('SELECT status FROM funnel_items WHERE url=?').get(original.url).status,'excluded');
+  assert.equal(count('campaign_attribution_marks',uid),0);
 });

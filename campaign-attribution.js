@@ -8,7 +8,21 @@ export function installCampaignAttribution(db){
   user_id TEXT PRIMARY KEY, since TEXT NOT NULL, lane TEXT NOT NULL, identities TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS campaign_attribution_marks(
   user_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, happened_at TEXT NOT NULL,
-  recorded_at TEXT NOT NULL, reference TEXT NOT NULL, PRIMARY KEY(user_id,kind,target));`);
+  recorded_at TEXT NOT NULL, reference TEXT NOT NULL, PRIMARY KEY(user_id,kind,target));
+ CREATE TABLE IF NOT EXISTS campaign_ledger_receipts(
+  user_id TEXT NOT NULL, ledger_id INTEGER NOT NULL, reference TEXT NOT NULL, recorded_at TEXT NOT NULL,
+  PRIMARY KEY(user_id,ledger_id), UNIQUE(user_id,reference));`);
+}
+
+// Called by the operator only after checking the employer's original reply.
+export function recordLedgerReceipt(db,uid,ledgerId,reference){
+ const link=new URL(reference);
+ if(link.origin!=='https://mail.google.com'||!/^#(?:all|inbox)\/[\da-f]+$/i.test(link.hash))throw Error('Use the employer message permalink.');
+ const entry=db.prepare('SELECT outcome FROM campaign_ledger_entries WHERE id=? AND user_id=?').get(ledgerId,uid);
+ if(entry?.outcome!=='email')throw Error('Select an existing emailed application for this account.');
+ db.prepare('INSERT INTO campaign_ledger_receipts VALUES(?,?,?,?) ON CONFLICT(user_id,ledger_id) DO NOTHING')
+   .run(uid,ledgerId,link.href,new Date().toISOString());
+ return {recorded:true,ledgerId};
 }
 
 function isoDate(value){
@@ -137,9 +151,20 @@ function summarize(receipts){
 }
 
 export function campaignAttribution(db,uid){
- const anchor=db.prepare('SELECT since,identities FROM campaign_attribution_baselines WHERE user_id=?').get(uid);
+ const anchor=db.prepare('SELECT since,lane,identities FROM campaign_attribution_baselines WHERE user_id=?').get(uid);
  if(!anchor)return {configured:false};
  const historicalSends=JSON.parse(anchor.identities).length;
+ // Use the frozen identities to deduplicate the old sends, but count only rows
+ // with portal evidence or a separately verified employer message. An emailed
+ // application can later acquire a native receipt for the same requisition.
+ const confirmedBaseline=new Set(db.prepare(`SELECT DISTINCT b.key AS idx
+   FROM json_each(?) b JOIN campaign_ledger_entries l
+   ON l.user_id=? AND l.lane=? AND l.employer_key=json_extract(b.value,'$[0]')
+   AND l.role_key=json_extract(b.value,'$[1]')
+   AND (json_extract(b.value,'$[2]')='' OR l.req_key=json_extract(b.value,'$[2]'))
+   AND (json_extract(b.value,'$[3]')='' OR l.posting_key=json_extract(b.value,'$[3]'))
+   LEFT JOIN campaign_ledger_receipts r ON r.user_id=l.user_id AND r.ledger_id=l.id
+   WHERE l.outcome='portal' OR (l.outcome='email' AND r.ledger_id IS NOT NULL)`).all(anchor.identities,uid,anchor.lane).map(row=>row.idx));
  const marks=new Map();
  for(const mark of db.prepare("SELECT kind,target,happened_at FROM campaign_attribution_marks WHERE user_id=? AND kind!='batch-source'").all(uid)){
   if(!marks.has(mark.target))marks.set(mark.target,[]);
@@ -148,7 +173,7 @@ export function campaignAttribution(db,uid){
  const entries=db.prepare(`SELECT j.id,j.applicant_id,j.title,j.company,j.url,j.confirmation,e.rowid AS receipt_id,e.at
   FROM jobs j JOIN events e ON e.job_id=j.id AND e.rowid=(SELECT MIN(r.rowid) FROM events r WHERE r.job_id=j.id AND r.type IN ('submitted','manual_confirmation'))
   WHERE j.user_id=? AND julianday(e.at)>julianday(?) ORDER BY julianday(e.at),e.rowid`).all(uid,anchor.since);
- const historical=db.prepare(`SELECT 1 FROM json_each(?) b WHERE campaign_ledger_match(?,?,?,json_extract(b.value,'$[0]'),json_extract(b.value,'$[1]'),json_extract(b.value,'$[2]'),json_extract(b.value,'$[3]'))>0 LIMIT 1`);
+ const historical=db.prepare(`SELECT b.key AS idx,campaign_ledger_match(?,?,?,json_extract(b.value,'$[0]'),json_extract(b.value,'$[1]'),json_extract(b.value,'$[2]'),json_extract(b.value,'$[3]')) AS strength FROM json_each(?) b WHERE strength>0 ORDER BY strength DESC LIMIT 2`);
  const trail=db.prepare('SELECT type,message FROM events WHERE job_id=? AND rowid<=? ORDER BY rowid');
  // The trusted scheduler writes this table in the same transaction as the intake batch.
  // Older databases and ordinary manual imports carry no such evidence.
@@ -163,7 +188,12 @@ export function campaignAttribution(db,uid){
   WHERE f.user_id=@uid AND f.job_id=@job AND f.status!='duplicate' HAVING COUNT(*)>0`);
  const unique=new Map();
  for(const job of entries){
-  if(!applicationEvidence({...job,receipt_event:true}).confirmed||historical.get(anchor.identities,job.company,job.title,job.url))continue;
+  if(!applicationEvidence({...job,receipt_event:true}).confirmed)continue;
+  const overlap=historical.all(job.company,job.title,job.url,anchor.identities);
+  if(overlap.length){
+   if(overlap[0].strength!==overlap[1]?.strength)confirmedBaseline.add(overlap[0].idx);
+   continue;
+  }
   let key;try{key=postingKey(job.url)||canonicalJobURL(job.url)}catch{continue;}
   job.received=new Date(job.at).toISOString();
   const own=(marks.get(job.id)||[]).filter(mark=>mark.happened_at<=job.received);
@@ -185,7 +215,8 @@ export function campaignAttribution(db,uid){
  }
  const receipts=[...unique.values()];
  const cohort=receipts.slice(0,25);
- return {configured:true,since:anchor.since,historicalSends,newConfirmed:receipts.length,totalSends:historicalSends+receipts.length,
+ return {configured:true,since:anchor.since,historicalSends,historicalConfirmed:confirmedBaseline.size,
+  newConfirmed:receipts.length,totalConfirmed:confirmedBaseline.size+receipts.length,totalSends:historicalSends+receipts.length,
   ...summarize(receipts),receipts:receipts.slice(-50).reverse(),
   milestone:{target:25,confirmed:cohort.length,...summarize(cohort),receipts:cohort}};
 }

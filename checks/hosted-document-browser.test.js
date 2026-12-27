@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright';
-import {openHostedPosting, readHostedDocument, HOSTED_DOCUMENT_TIMEOUT} from '../hosted-document.js';
+import {openHostedPosting, readHostedDocument, HOSTED_DOCUMENT_TIMEOUT,temporaryOpeningFailure} from '../hosted-document.js';
 import {hostedFormState} from '../hosted-form-state.js';
 import {transientPreparationFailure} from '../automatic-campaign.js';
 
@@ -87,6 +87,46 @@ test('the initial GET commits before readiness and preserves the employer respon
 });
 
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || chromium.executablePath();
+
+test('recovered GETs give the same employer job more render time and alternate its verified routes', async () => {
+ const posting = 'https://jobs.ashbyhq.com/example/11111111-1111-4111-b111-111111111111';
+ const entry = posting + '/application';
+ for (const [attempt, candidate, expected] of [[0,posting,entry],[1,posting,posting],[2,posting,entry],[1,posting.replace('example','other'),entry]]) {
+  const calls = [];
+  const page = {
+   goto:async (target, options) => {calls.push(target);assert.equal(options.waitUntil,'commit');return {status:()=>200};},
+   waitForTimeout:async () => {},
+   waitForFunction:async (_predicate,_argument,{timeout}) => {
+    assert.equal(timeout,attempt ? 60000 : 30000);
+    return {jsonValue:async()=>({text:'Application form',hasForm:true}),dispose:async()=>{}};
+   },
+  };
+  assert.deepEqual(await openHostedPosting(page,entry,{postingUrl:candidate,recoveryAttempt:attempt}),{text:'Application form',issue:null});
+  assert.deepEqual(calls,[expected]);
+ }
+});
+
+test('only an initial temporary HTTP response from the same verified application schedules a retry', async () => {
+ const url = 'https://jobs.lever.co/example/11111111-1111-4111-b111-111111111111';
+ const later = 'Tue, 12 Jan 2027 10:00:00 GMT';
+ for (const [status,target,header,eligible] of [
+  [500,url,null,true],[502,url,null,true],[503,url,later,true],[504,url,'120',true],
+  [503,url,'not a date',false],[503,url.replace('example','other'),null,false],
+  [403,url,null,false],[429,url,null,false],[404,url,null,false],[410,url,null,false],
+ ]) {
+  const before = Date.now();
+  const page = {
+   goto:async () => ({status:()=>status,url:()=>target,headers:()=>({'retry-after':header})}),
+   waitForTimeout:async () => {},
+  };
+  const opening = await openHostedPosting(page,url);
+  assert.equal(opening.issue.code,status);
+  const failure = temporaryOpeningFailure(opening.temporaryOpening);
+  assert.equal(!!failure,eligible);
+  if (header === later) assert.equal(failure.retryAt,Date.parse(later));
+  if (header === '120') assert(failure.retryAt>=before+120000);
+ }
+});
 
 test('hosted document preparation reads the live frame without changing pages or submitting', {
  skip: !existsSync(executablePath) && 'Chromium is not installed',

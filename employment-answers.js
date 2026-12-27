@@ -4,6 +4,11 @@ import {scopedWorkEligibility,ontarioLocation,postingCountry} from './search-sco
 const clean=value=>String(value??'').normalize('NFKC').replace(/[\u2013\u2014]/g,'-').replace(/[?*✱\s]+$/g,'').replace(/\s+/g,' ').trim().toLowerCase();
 export const EMPLOYMENT_KEYS={availability:'Available to start',canadaAuthorization:'Work authorization - Canada',canadaRestrictions:'Work authorization restrictions - Canada',canadaSponsorship:'Visa sponsorship now or in future - Canada',foreignAuthorization:'Work authorization - outside Canada',foreignSponsorship:'Visa sponsorship required - outside Canada',startup:'Start-up environment experience',over18:'Over 18 - applicant confirmed',currentEmployer:'Current employer',currentTitle:'Current job title'};
 const yesNo=value=>/^(yes|no)$/i.test(String(value||'').trim())?String(value).trim().toLowerCase()==='yes'?'Yes':'No':null;
+// A timing question can carry extra conditions. Recognize the subject broadly
+// to keep it out of drafting, and map only the exact questions below to facts.
+export function asksStartTiming(value){
+ return /\bhow soon (?:(?:can|could) you (?:start|join)|are you available to (?:start|join))\b/i.test(String(value||''));
+}
 function questionKind(value){
  const q=clean(value);
  if(/^(?:your )?current(?:\s*\/\s*most recent| or most recent)? (?:company(?: name)?|employer(?: name)?)$/.test(q))return 'currentEmployer';
@@ -14,6 +19,8 @@ function questionKind(value){
  if(/^are you physically located in canada and legally authorized to work in canada for any employer$/.test(q))return 'canadaAnyEmployer';
  if(/^are you (?:legally )?authori[sz]ed to work in canada without restrictions?$/.test(q))return 'canadaUnrestricted';
  if(/^will you now or in the future require (?:visa )?sponsorship (?:to work (?:in|within) canada|in order to begin or continue employment in (?:the )?canada)$/.test(q))return 'sponsorship';
+ if(/^how soon (?:(?:can|could) you start|are you available to start)(?: work| employment| a new role)?$/.test(q))return 'startTiming';
+ if(/^how soon (?:can|could) you (?:join|start) after (?:receiving|accepting) an offer$/.test(q))return 'offerTiming';
  if(/^(?:when (?:can|could) you start(?: a new role| work| employment)?|(?:what is your )?(?:earliest start date|availability to start|available to start|notice period))$/.test(q))return 'availability';
  if(/^will you be legally authori[sz]ed to work in the country in which you will be based for this role by your anticipated employment start date$/.test(q))return 'authorizationByStart';
  if(/^will you require employer sponsorship for a visa or work authori[sz]ation,? either now or in the future$/.test(q))return 'sponsorshipNowOrFuture';
@@ -100,6 +107,15 @@ export function approvedEmploymentAnswer(field,profile){
   // Not over 18 does not establish whether someone is at least 18.
   if(!exact&&answer==='No'&&/at least/i.test(question))return null;
   return answer?{kind:'employment',answer}:null;
+ }
+ if(kind==='startTiming'||kind==='offerTiming'){
+  const answer=(exact??context.facts[EMPLOYMENT_KEYS.availability])?.trim();
+  if(!answer||answer.length>120)return null;
+  // An earliest calendar date or conditional availability does not define a
+  // duration after a future offer. Preserve any answer saved for this job.
+  if(kind==='offerTiming'&&exact===null&&clean(answer)!=='immediately')return null;
+  if(field.type==='number'||field.type==='date'&&!/^\d{4}-\d{2}-\d{2}$/.test(answer))return null;
+  return {kind:'employment',answer};
  }
  if(kind==='availability'){
   const value=exact??context.facts[EMPLOYMENT_KEYS.availability];

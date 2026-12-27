@@ -1,5 +1,5 @@
 import {fieldKind,knownAnswer,normalize,optionMatches,savedAnswer,sensitive} from './local-policy.js';
-import {approvedEmploymentAnswer} from './employment-answers.js';
+import {approvedEmploymentAnswer,asksStartTiming} from './employment-answers.js';
 
 // Hosted automation is deliberately narrower than the answer library. These
 // are stable contact/profile facts; employment eligibility, compensation and
@@ -14,7 +14,7 @@ const GENERIC_QUESTION=/^(?:(?:please )?(?:select|choose)(?: one| an? option| on
 
 export function protectedHostedQuestion(value){
  const q=policyText(value);
- return sensitive(q)||/\b(?:captcha|security question|assessment|test question|quiz|date of birth|birth date|age|race|racial|ethnic(?:ity)?|ancestry|national origin|country of origin|nationality|hispanic|latin(?:o|a|x)|indigenous|aboriginal|native american|gender|male|female|non binary|transgender|sex(?:ual orientation)?|pronouns?|lgbtq?|disabilit(?:y|ies)|veteran|military status|religion|marital status|voluntary self identification|equal employment|eeo|salary|compensation|desired pay|expected pay|pay expectation|pay rate|hourly rate|wages?|remuneration|bonus|equity|work authori[sz](?:ation|ed)|authori[sz]ed to work|eligible to work|work eligibility|employment eligibility|right to work|permission to work|legally (?:permitted|allowed|eligible) to work|work permit|sponsor(?:ship)?|sponorship|visa|citizen(?:ship)?|immigration|criminal|convict(?:ed|ion)|felony|background check|security clearance|consent|agree|agreement|accept(?:ance)?|acknowledg(?:e|ement)|certif(?:y|ication)|attest(?:ation)?|declar(?:e|ation)|signature|arbitration|non compete|conflict of interest)\b/i.test(q)||/\b(?:over|at least)\s+(?:18|eighteen)\b/i.test(q);
+ return asksStartTiming(q)||sensitive(q)||/\b(?:captcha|security question|assessment|test question|quiz|date of birth|birth date|age|race|racial|ethnic(?:ity)?|ancestry|national origin|country of origin|nationality|hispanic|latin(?:o|a|x)|indigenous|aboriginal|native american|gender|male|female|non binary|transgender|sex(?:ual orientation)?|pronouns?|lgbtq?|disabilit(?:y|ies)|veteran|military status|religion|marital status|voluntary self identification|equal employment|eeo|salary|compensation|desired pay|expected pay|pay expectation|pay rate|hourly rate|wages?|remuneration|bonus|equity|work authori[sz](?:ation|ed)|authori[sz]ed to work|eligible to work|work eligibility|employment eligibility|right to work|permission to work|legally (?:permitted|allowed|eligible) to work|work permit|sponsor(?:ship)?|sponorship|visa|citizen(?:ship)?|immigration|criminal|convict(?:ed|ion)|felony|background check|security clearance|consent|agree|agreement|accept(?:ance)?|acknowledg(?:e|ement)|certif(?:y|ication)|attest(?:ation)?|declar(?:e|ation)|signature|arbitration|non compete|conflict of interest)\b/i.test(q)||/\b(?:over|at least)\s+(?:18|eighteen)\b/i.test(q);
 }
 
 const textParts=field=>[field?.label,field?.ariaLabel,field?.name,field?.id,field?.placeholder].map(x=>String(x||'').trim()).filter(Boolean);

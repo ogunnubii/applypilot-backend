@@ -119,3 +119,59 @@ test('independent recovery needs a complete pre-submit worker trail; bare handof
   assert.equal(rows.length,types.length+2);
  }finally{db.close();}
 });
+
+test('ChatGPT sourcing and independent ApplyPilot completion credit both on the same confirmed application',()=>{
+ const {db,job,event,discover,receipt}=fixture();
+ try{
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  markCampaignContribution(db,'u','batch-source','sourced','Operator sourced the verified jobs');
+  const fromBatch=id=>db.prepare("INSERT INTO funnel_items VALUES('u',?,'sourced','queued')").run(id);
+  for(const [idx,id] of ['source-only','source-and-help','native','unmarked','handoff','incomplete','manual','late-marker','manual-close'].entries()){
+   job(id,1000+idx);
+   if(id==='native'||id==='late-marker')discover(id);
+   else if(id==='unmarked')db.prepare("INSERT INTO funnel_items VALUES('u',?,'unmarked','queued')").run(id);
+   else if(id!=='manual')fromBatch(id);
+   if(id==='manual'){
+    markCampaignContribution(db,'u','direct-submit',id,'Manual employer receipt',during);
+    receipt(id,'manual_confirmation');continue;
+   }
+   event(id,'completion_tracking');
+   if(id==='source-and-help')markCampaignContribution(db,'u','job-help',id,'Answered this specific employer question',during);
+   if(id==='handoff')event(id,'handoff');
+   if(id==='manual-close')event(id,'handoff_closed','Live browser closed by applicant');
+   if(id!=='incomplete')event(id,'prepared');
+   event(id,'submission_started');event(id,'automatic_submission');receipt(id);
+   if(id==='late-marker')markCampaignContribution(db,'u','job-source',id,'Source provided after confirmation','2025-01-05T00:00:00Z');
+  }
+  const r=campaignAttribution(db,'u'),rows=Object.fromEntries(r.receipts.map(x=>[x.jobId,x]));
+  assert.deepEqual(r.contributions.source,{chatgpt:5,applypilot:2,unknown:2});
+  assert.deepEqual(r.contributions.forms,{applypilot:4,chatgptAssisted:1,assisted:0,directChatGPT:1,unknown:3});
+  assert.equal(r.contributions.chatgptSourcedApplyPilotCompleted,1);
+  assert.equal(r.contributions.chatgptContributed,6);
+  assert.equal(rows['source-only'].category,'assisted');assert.equal(rows['source-only'].formHandledBy,'applypilot');
+  assert.equal(rows.handoff.sourcedBy,'chatgpt');assert.equal(rows.handoff.formHandledBy,'unknown');
+  assert.equal(rows.unmarked.sourcedBy,'unknown');assert.equal(rows.unmarked.formHandledBy,'applypilot');
+  assert.deepEqual(r.milestone.contributions,r.contributions);
+ }finally{db.close();}
+});
+
+test('the first 25 unique receipts retain their own totals after the milestone',()=>{
+ const {db,job,event,discover,receipt}=fixture();
+ try{
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  for(let i=0;i<27;i++){
+   const id='role-'+i;job(id,1300+i);
+   if(i<25)discover(id);
+   else markCampaignContribution(db,'u','job-source',id,'Operator supplied a new job',during);
+   for(const type of ['completion_tracking','prepared','submission_started','automatic_submission'])event(id,type);
+   receipt(id);
+  }
+  const r=campaignAttribution(db,'u');
+  assert.equal(r.totalSends,29);assert.equal(r.counts.assisted,2);
+  assert.equal(r.milestone.confirmed,25);assert.equal(r.milestone.target,25);
+  assert.equal(r.milestone.counts.independent,25);
+  assert.equal(r.milestone.contributions.chatgptContributed,0);
+  assert.equal(r.contributions.chatgptSourcedApplyPilotCompleted,2);
+  assert.equal(r.milestone.receipts.at(-1).jobId,'role-24');
+ }finally{db.close();}
+});

@@ -53,7 +53,7 @@ function humanHelp(event){
 
 // Only the worker emits this ordered recovery trail after it has checked the
 // absence of submission evidence and recorded closure of the previous browser.
-function independentPreparation(events){
+function independentPreparation(events,{strictClosure=false}={}){
  let tracking=false,submitted=false,recovery=null;
  for(const event of events){
   switch(event.type){
@@ -64,6 +64,7 @@ function independentPreparation(events){
     recovery='failed';break;
    case 'handoff_closed':
     if(recovery==='failed')recovery='closed';
+    else if(strictClosure)return false;
     break;
    case 'automatic_recovery_scheduled':
     if(recovery!=='closed')return false;
@@ -79,7 +80,19 @@ function independentPreparation(events){
  return submitted&&recovery===null;
 }
 
-function category(db,uid,job,events,own,sourceBatch){
+function sourcedBy(db,uid,job,events,own,sourceBatch){
+ if(own.some(mark=>mark.kind==='job-source')||sourceBatch?.marked)return 'chatgpt';
+ if(sourceBatch)return 'unknown';
+ const found=events.find(e=>e.type==='discovered');
+ if(!found)return 'unknown';
+ try{
+  const {searchId}=JSON.parse(found.message);
+  if(typeof searchId==='string'&&db.prepare('SELECT 1 FROM searches WHERE id=? AND user_id=? AND applicant_id=?').get(searchId,uid,job.applicant_id))return 'applypilot';
+ }catch{}
+ return 'unknown';
+}
+
+function category(events,own,sourceBatch,source){
  const autoIntents=events.filter(e=>e.type==='automatic_submission').length;
  const manual=events.some(e=>e.type==='manual_submission'||e.type==='manual_submission_retry');
  if(own.some(mark=>mark.kind==='direct-submit'))return autoIntents?'unknown':'directChatGPT';
@@ -88,20 +101,44 @@ function category(db,uid,job,events,own,sourceBatch){
  if(!knownHelp&&events.some(e=>e.type==='handoff'||e.type==='assistance_boundary'))return 'unknown';
  if(knownHelp||own.some(mark=>mark.kind==='job-source')||sourceBatch?.marked)return 'assisted';
  if(sourceBatch||!independentPreparation(events))return 'unknown';
- // Only the server's discovery event ties a role to an existing account-owned search.
- const found=events.find(e=>e.type==='discovered');
- if(found){
-  let record;try{record=JSON.parse(found.message)}catch{return 'unknown';}
-  if(typeof record?.searchId==='string'&&db.prepare('SELECT 1 FROM searches WHERE id=? AND user_id=? AND applicant_id=?').get(record.searchId,uid,job.applicant_id))return 'independent';
+ return source==='applypilot'?'independent':'unknown';
+}
+
+// Independent form completion has its own evidence. Sourcing a link does not
+// fill a field; a Submit intent alone does not prove the worker prepared it.
+function formHandler(events,own,result){
+ if(result==='directChatGPT')return 'directChatGPT';
+ if(own.some(mark=>mark.kind==='direct-submit'))return 'unknown';
+ if(result==='assisted'){
+  if(own.some(mark=>mark.kind==='job-help'))return 'chatgptAssisted';
+  if(events.some(humanHelp))return 'assisted';
  }
- return 'unknown';
+ if(events.some(e=>humanHelp(e)||['manual_submission','manual_submission_retry','applicant_reported_submission'].includes(e.type))||
+    own.some(mark=>mark.kind==='job-help')||!independentPreparation(events,{strictClosure:true}))return 'unknown';
+ const types=events.map(e=>e.type);
+ const tracking=types.indexOf('completion_tracking'),prepared=types.indexOf('prepared',tracking+1);
+ const started=types.indexOf('submission_started'),automatic=types.indexOf('automatic_submission');
+ if(prepared<0||started<=prepared||started!==types.lastIndexOf('submission_started')||automatic<=started||types.at(-1)!=='submitted')return 'unknown';
+ return 'applypilot';
+}
+
+function summarize(receipts){
+ const counts={independent:0,assisted:0,directChatGPT:0,unknown:0};
+ const source={chatgpt:0,applypilot:0,unknown:0};
+ const forms={applypilot:0,chatgptAssisted:0,assisted:0,directChatGPT:0,unknown:0};
+ let chatgptSourcedApplyPilotCompleted=0,chatgptContributed=0;
+ for(const row of receipts){
+  counts[row.category]++;source[row.sourcedBy]++;forms[row.formHandledBy]++;
+  if(row.sourcedBy==='chatgpt'&&row.formHandledBy==='applypilot')chatgptSourcedApplyPilotCompleted++;
+  if(row.sourcedBy==='chatgpt'||row.formHandledBy==='chatgptAssisted'||row.formHandledBy==='directChatGPT')chatgptContributed++;
+ }
+ return {counts,contributions:{source,forms,chatgptSourcedApplyPilotCompleted,chatgptContributed}};
 }
 
 export function campaignAttribution(db,uid){
  const anchor=db.prepare('SELECT since,identities FROM campaign_attribution_baselines WHERE user_id=?').get(uid);
  if(!anchor)return {configured:false};
  const historicalSends=JSON.parse(anchor.identities).length;
- const counts={independent:0,assisted:0,directChatGPT:0,unknown:0};
  const marks=new Map();
  for(const mark of db.prepare("SELECT kind,target,happened_at FROM campaign_attribution_marks WHERE user_id=? AND kind!='batch-source'").all(uid)){
   if(!marks.has(mark.target))marks.set(mark.target,[]);
@@ -122,17 +159,24 @@ export function campaignAttribution(db,uid){
   job.received=new Date(job.at).toISOString();
   const own=(marks.get(job.id)||[]).filter(mark=>mark.happened_at<=job.received);
   const sourceBatch=sourced.get(job.at,uid,job.id);
-  const result=category(db,uid,job,trail.all(job.id,job.receipt_id),own,sourceBatch);
+  const events=trail.all(job.id,job.receipt_id);
+  const source=sourcedBy(db,uid,job,events,own,sourceBatch);
+  const result=category(events,own,sourceBatch,source);
+  const form=formHandler(events,own,result);
   const actor=result==='assisted'?(own.length||sourceBatch?.marked?'chatgpt':'unspecified'):undefined;
   const existing=unique.get(key);
   if(existing){
+   if(existing.sourcedBy!==source)existing.sourcedBy='unknown';
+   if(existing.formHandledBy!==form)existing.formHandledBy='unknown';
    if(existing.category!==result){existing.category='unknown';delete existing.assistanceActor;}
    else if(result==='assisted'&&existing.assistanceActor!==actor)existing.assistanceActor='unspecified';
    continue;
   }
-  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result,...(actor?{assistanceActor:actor}:{})});
+  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result,sourcedBy:source,formHandledBy:form,...(actor?{assistanceActor:actor}:{})});
  }
  const receipts=[...unique.values()];
- for(const receipt of receipts)counts[receipt.category]++;
- return {configured:true,since:anchor.since,historicalSends,newConfirmed:receipts.length,totalSends:historicalSends+receipts.length,counts,receipts:receipts.slice(-50).reverse()};
+ const cohort=receipts.slice(0,25);
+ return {configured:true,since:anchor.since,historicalSends,newConfirmed:receipts.length,totalSends:historicalSends+receipts.length,
+  ...summarize(receipts),receipts:receipts.slice(-50).reverse(),
+  milestone:{target:25,confirmed:cohort.length,...summarize(cohort),receipts:cohort}};
 }

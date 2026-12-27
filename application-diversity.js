@@ -25,12 +25,43 @@ export function diversifyApplications(jobs,history=[]){
   const employer=company(job),identity=employer+':'+(applicationRoleKey(job.title)||job.normalized_url||job.url||job.id);
   if(seen.has(identity))continue;seen.add(identity);add(companyCounts,employer);add(platformCounts,platform(job));
  }
- const score=job=>Number(job.match_score??job.assessment?.score)||0;
- const counts=job=>{const n=companyCounts.get(company(job))||0;return [Math.floor(n/COMPANY_ROTATION_SIZE),n===0?0:1,platformCounts.get(platform(job))||0,n];};
- const nativeOf=job=>{let m=job.metadata;try{m ||= JSON.parse(job.job_metadata_json||'{}');}catch{}return m?.native?.eligible?m.native:null;};
- const compare=(a,b)=>{const priority=searchPriority(a)-searchPriority(b);if(priority)return priority;const native=compareNative(nativeOf(a),nativeOf(b));if(native)return native;const ac=counts(a),bc=counts(b);for(let i=0;i<ac.length;i++)if(ac[i]!==bc[i])return ac[i]-bc[i];return score(b)-score(a)||String(a.created_at||'').localeCompare(String(b.created_at||''))||String(a.id||a.url).localeCompare(String(b.id||b.url));};
+ // Parse ATS metadata once per candidate. Employer and platform counts still
+ // change after each selection, so keep the original stable selection order.
+ const candidates=rows.map(job=>{
+  let metadata=job.metadata;
+  try{metadata ||= JSON.parse(job.job_metadata_json||'{}');}catch{}
+  return {
+   job,
+   priority:searchPriority({metadata:metadata||{}}),
+   native:metadata?.native?.eligible?metadata.native:null,
+   employer:company(job),
+   platform:platform(job),
+   score:Number(job.match_score??job.assessment?.score)||0,
+   created:String(job.created_at||''),
+   identity:String(job.id||job.url)
+  };
+ });
+ const compare=(a,b)=>{
+  const priority=a.priority-b.priority;
+  if(priority)return priority;
+  const native=compareNative(a.native,b.native);
+  if(native)return native;
+  const aCount=companyCounts.get(a.employer)||0,bCount=companyCounts.get(b.employer)||0;
+  const group=Math.floor(aCount/COMPANY_ROTATION_SIZE)-Math.floor(bCount/COMPANY_ROTATION_SIZE);
+  if(group)return group;
+  if((aCount===0)!==(bCount===0))return aCount===0?-1:1;
+  const platformDifference=(platformCounts.get(a.platform)||0)-(platformCounts.get(b.platform)||0);
+  return platformDifference||aCount-bCount||b.score-a.score||a.created.localeCompare(b.created)||a.identity.localeCompare(b.identity);
+ };
  const ordered=[];
- while(rows.length){let best=0;for(let i=1;i<rows.length;i++)if(compare(rows[i],rows[best])<0)best=i;const [job]=rows.splice(best,1);ordered.push(job);add(companyCounts,company(job));add(platformCounts,platform(job));}
+ while(candidates.length){
+  let best=0;
+  for(let i=1;i<candidates.length;i++)if(compare(candidates[i],candidates[best])<0)best=i;
+  const [chosen]=candidates.splice(best,1);
+  ordered.push(chosen.job);
+  add(companyCounts,chosen.employer);
+  add(platformCounts,chosen.platform);
+ }
  return ordered;
 }
 export function applicationDiversityHistory(db,userId){

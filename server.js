@@ -1,3 +1,4 @@
+import {campaignAttribution} from './campaign-attribution.js';
 import {jobRequiresApplicantWriting,parkApplicantWriting,applicantWritingMessage} from './applicant-writing.js';
 import {configureCampaignDiscovery} from './campaign-discovery.js';
 import {createHash} from 'node:crypto';
@@ -247,6 +248,7 @@ if(path==='/api/preparation-campaign'&&['GET','POST','PUT'].includes(req.method)
 if(path==='/api/chat'&&req.method==='POST')return send(res,200,await chat(uid,JSON.parse(await body(req))));
 if(path==='/api/status'&&req.method==='GET'){const heartbeat=db.prepare('SELECT heartbeat FROM worker_status WHERE id=1').get()?.heartbeat;return send(res,200,{workerOnline:!!heartbeat&&Date.now()-Date.parse(heartbeat)<45000,heartbeat:heartbeat||null,queue:db.prepare("SELECT status,COUNT(*) AS count FROM jobs WHERE user_id=? AND status NOT IN ('duplicate','archived') GROUP BY status").all(uid),connection:connectionStatus(db,uid)});}
 const continuationCheck=job=>employerHold(db,job)?.message||(researchConsentWithdrawn(db,job.id,job.applicant_id)?'Drafting consent changed. Review saved answers before continuing.':'');
+if(path==='/api/campaign-attribution'&&req.method==='GET')return send(res,200,campaignAttribution(db,uid));
 if(path==='/api/answers-inbox'&&req.method==='GET')return send(res,200,answersInbox(db,uid));
 if(path==='/api/answers-inbox/answer'&&req.method==='POST'){
  let x;try{x=JSON.parse(await body(req));}catch{return send(res,400,{error:'Invalid answer request'});}

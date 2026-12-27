@@ -1,3 +1,4 @@
+import {installCampaignAttribution,markCampaignContribution} from './campaign-attribution.js';
 import {batchPreferences} from './application-batches.js';
 import {currentSearchScope,scopeIntent} from './search-scope.js';
 import {supportSearchInstruction,refreshSalaryRates} from './support-career.js';
@@ -12,16 +13,17 @@ import {queueFoundApplications,setPipeline} from './application-pipeline.js';
 import {supported} from './local-policy.js';
 import {excludesFrench,frenchApplication} from './language-policy.js';
 
-export function installFunnel(db){db.exec(`CREATE TABLE IF NOT EXISTS funnel_batches(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,applicant_id TEXT NOT NULL,created_at TEXT NOT NULL,last_processed_at TEXT,received INTEGER NOT NULL,repeated INTEGER NOT NULL,rejected INTEGER NOT NULL);
+export function installFunnel(db){installCampaignAttribution(db);db.exec(`CREATE TABLE IF NOT EXISTS funnel_batches(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,applicant_id TEXT NOT NULL,created_at TEXT NOT NULL,last_processed_at TEXT,received INTEGER NOT NULL,repeated INTEGER NOT NULL,rejected INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS funnel_items(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL REFERENCES funnel_batches(id),user_id TEXT NOT NULL,applicant_id TEXT NOT NULL,url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',job_id TEXT,title TEXT,company TEXT,message TEXT NOT NULL DEFAULT '',attempts INTEGER NOT NULL DEFAULT 0,lease_at TEXT,next_attempt_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(user_id,applicant_id,url));
 CREATE INDEX IF NOT EXISTS funnel_due ON funnel_items(status,next_attempt_at,created_at);
 CREATE INDEX IF NOT EXISTS funnel_owner ON funnel_items(user_id,updated_at);`);}
-export function createFunnelBatch(db,userId,{applicant_id,links}){
+export function createFunnelBatch(db,userId,{applicant_id,links},operatorReference=undefined){
  const profile=db.prepare('SELECT id FROM applicants WHERE id=? AND user_id=?').get(applicant_id,userId);if(!profile)throw Error('Choose your saved applicant profile.');
  const parsed=parseFunnelLinks(links);if(!parsed.links.length)throw Error(parsed.rejected[0]?.reason||'No public job links found.');
  const id=randomUUID(),now=new Date().toISOString();let added=0,repeated=parsed.repeated;
  db.exec('BEGIN IMMEDIATE');try{
   db.prepare('INSERT INTO funnel_batches(id,user_id,applicant_id,created_at,received,repeated,rejected) VALUES(?,?,?,?,?,?,?)').run(id,userId,profile.id,now,parsed.links.length,0,parsed.rejected.length);
+  if(operatorReference!==undefined)markCampaignContribution(db,userId,'batch-source',id,operatorReference,now);
   for(const url of parsed.links){const result=db.prepare('INSERT OR IGNORE INTO funnel_items(id,batch_id,user_id,applicant_id,url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),id,userId,profile.id,url,now,now);if(result.changes)added++;else repeated++;}
   db.prepare('UPDATE funnel_batches SET received=?,repeated=? WHERE id=?').run(added,repeated,id);db.exec('COMMIT');return {id,added,repeated,rejected:parsed.rejected.length,reasons:[...new Set(parsed.rejected.map(r=>r.reason))]};
  }catch(error){db.exec('ROLLBACK');throw error;}

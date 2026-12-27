@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {installCampaignAttribution,anchorCampaignAttribution,markCampaignContribution,campaignAttribution} from '../campaign-attribution.js';
+import {registerCampaignLedgerFunctions} from '../campaign-ledger.js';
+
+const before='2025-01-01T00:00:00Z',since='2025-01-02T00:00:00Z',during='2025-01-03T00:00:00Z',after='2025-01-04T00:00:00Z';
+function fixture(){
+ const db=new DatabaseSync(':memory:');
+ installCampaignAttribution(db);registerCampaignLedgerFunctions(db);
+ db.exec(`CREATE TABLE jobs(id TEXT PRIMARY KEY,user_id,applicant_id,title,company,url,confirmation,created_at);
+ CREATE TABLE events(job_id,at,type,message);CREATE TABLE searches(id,user_id,applicant_id);
+ CREATE TABLE funnel_batches(id,user_id,created_at);CREATE TABLE funnel_items(user_id,job_id,batch_id,status);
+ CREATE TABLE campaign_ledger_entries(id INTEGER PRIMARY KEY,user_id,lane,employer_key,role_key,req_key,posting_key,outcome,submitted_at);
+ INSERT INTO searches VALUES('builtin','u','p'),('unrelated','x','p');
+ INSERT INTO funnel_batches VALUES('sourced','u','2025-01-03T00:00:00Z'),('unmarked','u','2025-01-03T00:00:00Z');
+ INSERT INTO campaign_ledger_entries VALUES(1,'u','base','acme','firstrole','','greenhouse:acme:641','portal','2025-01-01'),(2,'u','base','acme','secondrole','','greenhouse:acme:642','held','2025-01-01'),(3,'u','base','acme','notsent','','','held',NULL);`);
+ const job=(id,num)=>db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)').run(id,'u','p',id,'Acme','https://boards.greenhouse.io/acme/jobs/'+num,'Thank you for applying! Your application has been received.',during);
+ const event=(id,type,message='',at=during)=>db.prepare('INSERT INTO events VALUES(?,?,?,?)').run(id,at,type,message);
+ const discover=(id,search='builtin')=>event(id,'discovered',JSON.stringify({searchId:search}));
+ const automatic=id=>{event(id,'completion_tracking');event(id,'automatic_submission');};
+ const receipt=(id,type='submitted')=>event(id,type,'Application received',after);
+ return {db,job,event,discover,automatic,receipt};
+}
+test('operator marks and receipt evidence give disjoint, deduplicated totals separate from the historical baseline',()=>{
+ const {db,job,event,discover,automatic,receipt}=fixture();
+ try{
+  assert.equal(campaignAttribution(db,'u').configured,false);
+  assert.throws(()=>anchorCampaignAttribution(db,'u','base',since,2));
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  assert.throws(()=>anchorCampaignAttribution(db,'u','base',after,2,[2]));
+  for(const [idx,id] of ['independent','assisted-source','assisted-help','direct','unattributed','unknown-actor','duplicate-origin','foreign-search','unconfirmed','direct-conflict','audit-after-receipt'].entries())job(id,700+idx);
+  for(const id of ['independent','duplicate-origin','assisted-help','unknown-actor','audit-after-receipt','direct-conflict'])discover(id);
+  discover('foreign-search','unrelated');
+  for(const id of ['independent','duplicate-origin','assisted-source','assisted-help','unattributed','unknown-actor','foreign-search','audit-after-receipt','direct-conflict'])automatic(id);
+  event('unknown-actor','human_assistance');
+  markCampaignContribution(db,'u','batch-source','sourced','Operator sourced links');
+  markCampaignContribution(db,'u','job-help','assisted-help','Operator resolved a job-specific blocker',during);
+  markCampaignContribution(db,'u','direct-submit','direct','Manually reviewed employer receipt',during);
+  markCampaignContribution(db,'u','direct-submit','direct-conflict','Conflicting recorded direct claim',during);
+  assert.throws(()=>markCampaignContribution(db,'x','job-help','independent','Other account',during));
+  db.exec("INSERT INTO funnel_items VALUES('u','assisted-source','sourced','queued'),('u','duplicate-origin','sourced','duplicate'),('u','unattributed','unmarked','queued')");
+  for(const row of db.prepare("SELECT id FROM jobs WHERE id!='unconfirmed'").all())receipt(row.id,row.id==='direct'?'manual_confirmation':'submitted');
+  markCampaignContribution(db,'u','job-help','audit-after-receipt','Later maintenance','2025-01-05T00:00:00Z');
+  job('duplicate',700);discover('duplicate');automatic('duplicate');receipt('duplicate');
+  job('old-email',642);receipt('old-email');job('old-portal',641);receipt('old-portal');
+  job('old-date',210);event('old-date','submitted','Receipt',before);
+  job('placeholder',755);db.exec("UPDATE jobs SET confirmation='placeholder' WHERE id='placeholder'");receipt('placeholder');
+  const report=campaignAttribution(db,'u');
+  assert.deepEqual(report.counts,{independent:3,assisted:2,directChatGPT:1,unknown:4});
+  assert.equal(report.newConfirmed,10);assert.equal(report.historicalSends,2);assert.equal(report.totalSends,12);
+  assert.equal(campaignAttribution(db,'x').configured,false);
+ }finally{db.close();}
+});
+
+test('public intake cannot set attribution; operator intake adds its mark in the same transaction',async t=>{
+ const {mkdtemp,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const dir=await mkdtemp(join(tmpdir(),'applypilot-sourced-funnel-'));
+ process.env.DATABASE_PATH=join(dir,'db.sqlite');
+ process.env.PUBLIC_ORIGIN='http://127.0.0.1';
+ process.env.PORT='0';process.env.BIND_HOST='127.0.0.1';
+ process.env.SESSION_SECRET='test-fixture-secret-never-used-outside-this-process';
+ const {apiServer}=await import('../server.js');
+ if(!apiServer.listening)await (await import('node:events')).once(apiServer,'listening');
+ const {db}=await import('../db.js'),{createFunnelBatch}=await import('../job-funnel.js'),{issueToken}=await import('../auth.js');
+ t.after(async()=>{await new Promise(resolve=>apiServer.close(resolve));db.close();await rm(dir,{recursive:true,force:true});});
+ const date=new Date().toISOString();
+ db.prepare('INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)').run('owner','owner@example.test','unused',date);
+ db.prepare('INSERT INTO applicants(id,user_id,name,created_at) VALUES(?,?,?,?)').run('profile','owner','Owner',date);
+ const base='http://127.0.0.1:'+apiServer.address().port+'/api',headers={Authorization:'Bearer '+issueToken('owner'),'Content-Type':'application/json'};
+ assert.equal((await fetch(base+'/campaign-attribution')).status,401);
+ assert.deepEqual(await (await fetch(base+'/campaign-attribution',{headers})).json(),{configured:false});
+ // Use links already in the fixture, so an asynchronous intake tick never contacts a real employer.
+ const {id}=createFunnelBatch(db,'owner',{applicant_id:'profile',links:'https://jobs.lever.co/sample/12345'},'Operator sourced opening');
+ db.exec("UPDATE funnel_items SET status='closed'");
+ const response=await fetch(base+'/funnel',{method:'POST',headers,body:JSON.stringify({applicant_id:'profile',links:'https://jobs.lever.co/sample/12345',source:'independent',operatorReference:'Forged input'})});
+ assert.equal(response.status,201);
+ const marks=db.prepare('SELECT target,kind FROM campaign_attribution_marks').all();
+ assert.equal(marks.length,1);assert.equal(marks[0].target,id);assert.equal(marks[0].kind,'batch-source');
+ assert.throws(()=>createFunnelBatch(db,'owner',{applicant_id:'profile',links:'https://jobs.lever.co/sample/12345'},''));
+ assert.equal(db.prepare('SELECT count(*) AS n FROM funnel_batches').get().n,2);
+});

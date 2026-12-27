@@ -1,3 +1,4 @@
+import {HOSTED_DOCUMENT_TIMEOUT} from './hosted-document.js';
 import {randomUUID} from 'node:crypto';
 import {preparationCandidateProblem,rotateTitles} from './preparation-campaign.js';
 import {currentSearchScope} from './search-scope.js';
@@ -213,6 +214,7 @@ export function transientPreparationFailure(message){
  if(/^Worker stopped: locator\.click: Timeout \d+ms exceeded\./.test(text)&&openingSelectors.some(selector=>text.includes(selector)))return 'Temporary timeout opening the employer application form';
  if(/^Worker stopped: (?:[A-Za-z][\w.]*: )?Target crashed(?:\r?\n|$)/.test(text))return 'Employer browser crashed before submission';
  if(/^Worker stopped: page\.goto: (?:net::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|TIMED_OUT|NAME_NOT_RESOLVED)\b|Timeout \d+ms exceeded\.)/.test(text))return 'Temporary employer-page navigation failure';
+ if(text==='Worker stopped: '+HOSTED_DOCUMENT_TIMEOUT)return 'Temporary blank employer document before submission';
  if(text==='Worker stopped: browser process restarted before submission.')return 'Worker restarted before submission';
  return '';
 }

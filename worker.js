@@ -1,6 +1,7 @@
 import {installEmployerEmail,processApprovedEmployerEmail} from './employer-email.js';
 import {gmailApplicationTransport} from './gmail-application-transport.js';
 import {hostedFormState} from './hosted-form-state.js';
+import {readHostedDocument} from './hosted-document.js';
 import {syncHostedReceipt} from './receipt-sync.js';
 import {automaticCampaign,automaticMember,populateAutomaticCampaign} from './automatic-campaign.js';
 import {employmentContext} from './employment-answers.js';
@@ -19,7 +20,7 @@ import {hasResearchDraftForQuestion,installResearch,markResearchDraftUsed} from 
 import {researchConsentWithdrawn} from './research-consent.js';
 import {automaticTextAnswer} from './automatic-answer.js';
 import {prepareHostedDropdown} from './dropdown-answer.js';
-import {supported as hostAllowed,sameApplication,employerPageIssue,savedOptionSelections} from './local-policy.js';
+import {supported as hostAllowed,sameApplication,savedOptionSelections} from './local-policy.js';
 import {recoverWorkerJobs} from './local-state.js';
 import {closeRetainedBrowser} from './retained-state.js';
 import {Handoffs,serveHandoffs} from './handoff.js';
@@ -72,11 +73,6 @@ function claim(){
   if(j){db.prepare("UPDATE jobs SET status='running',attempts=attempts+1,lease_at=?,updated_at=? WHERE id=?").run(now(),now(),j.id);event(j.id,'running','Opening employer application')}
   db.exec('COMMIT');return j;
  }catch(e){db.exec('ROLLBACK');throw e}
-}
-async function pageIssue(page,status=0){
- const text=await page.locator('body').innerText().catch(()=>'');
- const hasForm=await page.locator('form,input:visible,textarea:visible,select:visible').count()>0;
- return employerPageIssue({status,text,hasForm});
 }
 async function fieldDescriptor(locator){return locator.evaluate(hostedFormState);}
 async function fill(page,p){
@@ -352,7 +348,12 @@ async function humanPause(job,page,p){
  set(job,'paused','Human verification required','CAPTCHA');
 }
 let handoffs,resumeQueue=[];
-async function run(job,browser,resumed=null){const held=employerHold(db,job);if(held)return set(job,'needs_review',held.message,'Employer application limit');let p=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(job.applicant_id,job.user_id);if(p)p={...p,employment_context:employmentContext(p,job,currentSearchScope(db,job),{annualSalaryTargetCAD:db.prepare('SELECT minimum_cad FROM application_batch_preferences WHERE user_id=? AND applicant_id=? AND enabled=1').get(job.user_id,job.applicant_id)?.minimum_cad}),answers_json:JSON.stringify({...reusableAnswers(db,p),...JSON.parse(job.answers_json||'{}')})};if(!p?.consent||!p.email||!p.resume_path)return set(job,'needs_review','Profile needs consent, email and resume');if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');if(!hostAllowed(job.url))return set(job,'needs_review','Use a supported direct employer application link');let context=resumed?.context||await browser.newContext({acceptDownloads:false,locale:'en-CA',viewport:{width:1100,height:800}});let page=resumed?.page||await context.newPage();const browserPage=page;browserPage.setDefaultTimeout(15000);if(!resumed&&!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='completion_tracking'").get(job.id))event(job.id,'completion_tracking','Hosted form tracking started before application preparation.');try{if(!resumed){const navigation=await page.goto(job.url,{waitUntil:'domcontentloaded',timeout:45000});await page.waitForTimeout(1200);const issue=await pageIssue(page,navigation?.status());if(issue)return set(job,'needs_review',issue.message+' The application was not submitted. Try this employer later.','Employer site unavailable');}if(applicationLimit(await page.locator('body').innerText())){recordEmployerLimit(db,job.user_id,job.id,await page.locator('body').innerText(),{source:'Employer page observed by hosted worker'});return set(job,'needs_review','Employer application limit reached. Other employers can continue.','Employer application limit');}if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Employer redirected to a different or unsupported application','Application identity changed');let check=await review(page);db.prepare('UPDATE jobs SET required_fields_json=? WHERE id=?').run(JSON.stringify(check.missing),job.id);if(check.captcha)return await humanPause(job,page,p);if(check.signIn)return set(job,'paused','Sign-in required','Sign-in');const landing=await page.locator('input:visible,textarea:visible,select:visible,[role="combobox"]:visible').count()===0;let apply=page.getByRole('button',{name:/^(apply|apply now|apply for this job)$/i});let applyLink=page.getByRole('link',{name:/^apply for this job$/i});if(!resumed&&landing&&await apply.count()===1){await apply.click();await page.waitForTimeout(800);if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Application redirected to a different or unsupported job','Application identity changed')}else if(!resumed&&landing&&await applyLink.count()){let urls=await applyLink.evaluateAll(links=>[...new Set(links.map(link=>link.href))]);if(urls.length!==1||!sameApplication(urls[0],job.url))return set(job,'needs_review','Application link needs review');await applyLink.first().click();await page.waitForTimeout(800);if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Application redirected to a different or unsupported job','Application identity changed')}
+async function run(job,browser,resumed=null){const held=employerHold(db,job);if(held)return set(job,'needs_review',held.message,'Employer application limit');let p=db.prepare('SELECT * FROM applicants WHERE id=? AND user_id=?').get(job.applicant_id,job.user_id);if(p)p={...p,employment_context:employmentContext(p,job,currentSearchScope(db,job),{annualSalaryTargetCAD:db.prepare('SELECT minimum_cad FROM application_batch_preferences WHERE user_id=? AND applicant_id=? AND enabled=1').get(job.user_id,job.applicant_id)?.minimum_cad}),answers_json:JSON.stringify({...reusableAnswers(db,p),...JSON.parse(job.answers_json||'{}')})};if(!p?.consent||!p.email||!p.resume_path)return set(job,'needs_review','Profile needs consent, email and resume');if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');if(!hostAllowed(job.url))return set(job,'needs_review','Use a supported direct employer application link');let context=resumed?.context||await browser.newContext({acceptDownloads:false,locale:'en-CA',viewport:{width:1100,height:800}});let page=resumed?.page||await context.newPage();const browserPage=page;browserPage.setDefaultTimeout(15000);if(!resumed&&!db.prepare("SELECT 1 FROM events WHERE job_id=? AND type='completion_tracking'").get(job.id))event(job.id,'completion_tracking','Hosted form tracking started before application preparation.');try{
+const navigation = resumed ? null : await page.goto(job.url,{waitUntil:'domcontentloaded',timeout:45000});
+if (!resumed) await page.waitForTimeout(1200);
+const opening = await readHostedDocument(page,{status:navigation?.status()});
+if(opening.issue)return set(job,'needs_review',opening.issue.message+' Review this employer page before continuing.','Employer site unavailable');
+if(applicationLimit(opening.text)){recordEmployerLimit(db,job.user_id,job.id,opening.text,{source:'Employer page observed by hosted worker'});return set(job,'needs_review','Employer application limit reached. Other employers can continue.','Employer application limit');}if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Employer redirected to a different or unsupported application','Application identity changed');let check=await review(page);db.prepare('UPDATE jobs SET required_fields_json=? WHERE id=?').run(JSON.stringify(check.missing),job.id);if(check.captcha)return await humanPause(job,page,p);if(check.signIn)return set(job,'paused','Sign-in required','Sign-in');const landing=await page.locator('input:visible,textarea:visible,select:visible,[role="combobox"]:visible').count()===0;let apply=page.getByRole('button',{name:/^(apply|apply now|apply for this job)$/i});let applyLink=page.getByRole('link',{name:/^apply for this job$/i});if(!resumed&&landing&&await apply.count()===1){await apply.click();await page.waitForTimeout(800);if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Application redirected to a different or unsupported job','Application identity changed')}else if(!resumed&&landing&&await applyLink.count()){let urls=await applyLink.evaluateAll(links=>[...new Set(links.map(link=>link.href))]);if(urls.length!==1||!sameApplication(urls[0],job.url))return set(job,'needs_review','Application link needs review');await applyLink.first().click();await page.waitForTimeout(800);if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Application redirected to a different or unsupported job','Application identity changed')}
 // Locate an application embedded in a supported employer frame.
 const scopes=[];for(const frame of browserPage.frames()){
  if(!sameApplication(frame.url(),job.url))continue;
@@ -368,8 +369,9 @@ if(automaticMember(db,job)&&!automaticCampaign(db,job.user_id)?.enabled)return s
 if(!inActiveBatch(db,job)||db.prepare('SELECT status FROM jobs WHERE id=?').get(job.id)?.status==='archived')return;
 const focusedNow=db.prepare('SELECT job_id FROM work_focus WHERE user_id=? AND enabled=1').get(job.user_id);if(focusedNow&&focusedNow.job_id!==job.id)return set(job,'needs_review','Parked while the selected application completes.','Parked');
 const heldNow=employerHold(db,job);if(heldNow)return set(job,'needs_review',heldNow.message,'Employer application limit');
-const limitText=await page.locator('body').innerText();if(applicationLimit(limitText)){recordEmployerLimit(db,job.user_id,job.id,limitText,{source:'Employer page observed by hosted worker'});return set(job,'needs_review','Employer application limit reached. Other employers can continue.','Employer application limit');}
-const issue=await pageIssue(page);if(issue)return set(job,'needs_review',issue.message+' Review this employer page before continuing.','Employer site unavailable');
+const {text:limitText,issue}=await readHostedDocument(page);
+if(applicationLimit(limitText)){recordEmployerLimit(db,job.user_id,job.id,limitText,{source:'Employer page observed by hosted worker'});return set(job,'needs_review','Employer application limit reached. Other employers can continue.','Employer application limit');}
+if(issue)return set(job,'needs_review',issue.message+' Review this employer page before continuing.','Employer site unavailable');
 const freshResearch=db.prepare('SELECT google_research_consent FROM applicants WHERE id=? AND user_id=?').get(p.id,job.user_id);p.google_research_consent=freshResearch?.google_research_consent?1:0;
 if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');
 if(!sameApplication(page.url(),job.url))return set(job,'needs_review','Application redirected to a different or unsupported job','Application identity changed');
@@ -383,7 +385,17 @@ let unknown=preparation.unknown;check=preparation.check;const requiredMissing=[.
 if(await next.count()===1&&await submit.count()===0){
  if(automaticMember(db,job)&&!automaticCampaign(db,job.user_id)?.enabled)return set(job,'needs_review','Automatic campaign stopped before the next step.','Campaign stopped');
  if(researchConsentWithdrawn(db,job.id,p.id))return set(job,'needs_review','Google public job-page drafting consent was withdrawn','Research consent withdrawn');
- await rememberForm(page,job);const before=await page.locator('body').innerText();await next.click();let advanced=false;for(let settle=0;settle<8;settle++){await browserPage.waitForTimeout(300);if(await page.locator('body').innerText()!==before){advanced=true;break;}}
+ await rememberForm(page,job);
+ const before=await readHostedDocument(page);
+ if(before.issue)return set(job,'needs_review',before.issue.message,'Employer site unavailable');
+ await next.click();
+ let advanced=false;
+ for(let settle=0;settle<8;settle++){
+  await browserPage.waitForTimeout(300);
+  const after=await readHostedDocument(page);
+  if(after.issue)return set(job,'needs_review',after.issue.message,'Employer site unavailable');
+  if(after.text!==before.text){advanced=true;break;}
+ }
  if(!advanced)return set(job,'needs_review','Application did not advance; check validation','Form validation');
  event(job.id,'step','Completed application step '+(step+1));continue;
 }

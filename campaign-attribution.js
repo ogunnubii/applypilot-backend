@@ -1,6 +1,7 @@
 import {applicationEvidence} from './operation-evidence.js';
 import {postingKey} from './application-dedup.js';
 import {canonicalJobURL} from './form-policy.js';
+import {transientPreparationFailure} from './automatic-campaign.js';
 
 export function installCampaignAttribution(db){
  db.exec(`CREATE TABLE IF NOT EXISTS campaign_attribution_baselines(
@@ -45,18 +46,48 @@ export function markCampaignContribution(db,uid,kind,target,reference,when){
  return {recorded:!!result.changes,kind,target};
 }
 
-const helpTypes=new Set(['human_assistance','answer_saved','resumed','manual_submission','manual_submission_retry','manual_confirmation']);
-function category(db,uid,job,events,marks,sourceBatch){
- const own=(marks.get(job.id)||[]).filter(mark=>mark.happened_at<=job.received);
- const automaticIntent=events.some(e=>e.type==='automatic_submission');
- const automatic=automaticIntent&&events.some(e=>e.type==='completion_tracking');
+const helpTypes=new Set(['human_assistance','answer_saved','resumed']);
+function humanHelp(event){
+ return helpTypes.has(event.type)||event.type==='queued'&&event.message.startsWith('Missing answers saved')||event.type==='submitted'&&event.message.includes('human handoff');
+}
+
+// Only the worker emits this ordered recovery trail after it has checked the
+// absence of submission evidence and recorded closure of the previous browser.
+function independentPreparation(events){
+ let tracking=false,submitted=false,recovery=null;
+ for(const event of events){
+  switch(event.type){
+   case 'completion_tracking':tracking=true;break;
+   case 'handoff':case 'assistance_boundary':case 'paused':case 'manual_confirmation':return false;
+   case 'needs_review':
+    if(submitted||recovery||!transientPreparationFailure(event.message))return false;
+    recovery='failed';break;
+   case 'handoff_closed':
+    if(recovery==='failed')recovery='closed';
+    break;
+   case 'automatic_recovery_scheduled':
+    if(recovery!=='closed')return false;
+    recovery='scheduled';break;
+   case 'automatic_preparation_recovery':
+    if(recovery!=='scheduled')return false;
+    recovery=null;break;
+   case 'automatic_submission':
+    if(!tracking||submitted||recovery)return false;
+    submitted=true;break;
+  }
+ }
+ return submitted&&recovery===null;
+}
+
+function category(db,uid,job,events,own,sourceBatch){
+ const autoIntents=events.filter(e=>e.type==='automatic_submission').length;
  const manual=events.some(e=>e.type==='manual_submission'||e.type==='manual_submission_retry');
- const direct=own.some(mark=>mark.kind==='direct-submit');
- if(direct)return automaticIntent?'unknown':'directChatGPT';
- if(!automatic||manual)return 'unknown';
- if(own.some(mark=>mark.kind==='job-source'||mark.kind==='job-help')||sourceBatch?.marked)return 'assisted';
- if(sourceBatch)return 'unknown';
- if(events.some(e=>helpTypes.has(e.type)||['assistance_boundary','paused','needs_review'].includes(e.type)||e.type==='queued'&&e.message.startsWith('Missing answers saved')||e.type==='submitted'&&e.message.includes('human handoff')))return 'unknown';
+ if(own.some(mark=>mark.kind==='direct-submit'))return autoIntents?'unknown':'directChatGPT';
+ if(autoIntents!==1||manual||events.filter(e=>e.type==='submission_started').length>1||!events.some(e=>e.type==='completion_tracking'))return 'unknown';
+ const knownHelp=own.some(mark=>mark.kind==='job-help')||events.some(humanHelp);
+ if(!knownHelp&&events.some(e=>e.type==='handoff'||e.type==='assistance_boundary'))return 'unknown';
+ if(knownHelp||own.some(mark=>mark.kind==='job-source')||sourceBatch?.marked)return 'assisted';
+ if(sourceBatch||!independentPreparation(events))return 'unknown';
  // Only the server's discovery event ties a role to an existing account-owned search.
  const found=events.find(e=>e.type==='discovered');
  if(found){
@@ -89,10 +120,17 @@ export function campaignAttribution(db,uid){
   if(!applicationEvidence({...job,receipt_event:true}).confirmed||historical.get(anchor.identities,job.company,job.title,job.url))continue;
   let key;try{key=postingKey(job.url)||canonicalJobURL(job.url)}catch{continue;}
   job.received=new Date(job.at).toISOString();
-  const result=category(db,uid,job,trail.all(job.id,job.receipt_id),marks,sourced.get(job.at,uid,job.id));
+  const own=(marks.get(job.id)||[]).filter(mark=>mark.happened_at<=job.received);
+  const sourceBatch=sourced.get(job.at,uid,job.id);
+  const result=category(db,uid,job,trail.all(job.id,job.receipt_id),own,sourceBatch);
+  const actor=result==='assisted'?(own.length||sourceBatch?.marked?'chatgpt':'unspecified'):undefined;
   const existing=unique.get(key);
-  if(existing){if(existing.category!==result)existing.category='unknown';continue;}
-  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result});
+  if(existing){
+   if(existing.category!==result){existing.category='unknown';delete existing.assistanceActor;}
+   else if(result==='assisted'&&existing.assistanceActor!==actor)existing.assistanceActor='unspecified';
+   continue;
+  }
+  unique.set(key,{jobId:job.id,company:job.company,title:job.title,url:job.url,received:job.received,category:result,...(actor?{assistanceActor:actor}:{})});
  }
  const receipts=[...unique.values()];
  for(const receipt of receipts)counts[receipt.category]++;

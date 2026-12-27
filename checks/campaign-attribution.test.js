@@ -48,7 +48,9 @@ test('operator marks and receipt evidence give disjoint, deduplicated totals sep
   job('old-date',210);event('old-date','submitted','Receipt',before);
   job('placeholder',755);db.exec("UPDATE jobs SET confirmation='placeholder' WHERE id='placeholder'");receipt('placeholder');
   const report=campaignAttribution(db,'u');
-  assert.deepEqual(report.counts,{independent:3,assisted:2,directChatGPT:1,unknown:4});
+  assert.deepEqual(report.counts,{independent:3,assisted:3,directChatGPT:1,unknown:3});
+  assert.equal(report.receipts.find(r=>r.jobId==='unknown-actor').assistanceActor,'unspecified');
+  assert.equal(report.receipts.find(r=>r.jobId==='assisted-help').assistanceActor,'chatgpt');
   assert.equal(report.newConfirmed,10);assert.equal(report.historicalSends,2);assert.equal(report.totalSends,12);
   assert.equal(campaignAttribution(db,'x').configured,false);
  }finally{db.close();}
@@ -80,4 +82,40 @@ test('public intake cannot set attribution; operator intake adds its mark in the
  assert.equal(marks.length,1);assert.equal(marks[0].target,id);assert.equal(marks[0].kind,'batch-source');
  assert.throws(()=>createFunnelBatch(db,'owner',{applicant_id:'profile',links:'https://jobs.lever.co/sample/12345'},''));
  assert.equal(db.prepare('SELECT count(*) AS n FROM funnel_batches').get().n,2);
+});
+
+test('independent recovery needs a complete pre-submit worker trail; bare handoffs and ambiguous attempts stay unknown',()=>{
+ const {db,job,event,discover,automatic,receipt}=fixture();
+ try{
+  anchorCampaignAttribution(db,'u','base',since,2,[2]);
+  const types=['full','no-closure','no-schedule','no-requeue','handoff','human','unknown-error','two-intents','late-recovery','manual-only','answer'];
+  for(const [idx,type] of types.entries()){
+   job(type,900+idx);discover(type);event(type,'completion_tracking');
+   if(type==='manual-only'){event(type,'manual_submission');receipt(type,'manual_confirmation');continue;}
+   if(type==='late-recovery')event(type,'automatic_submission');
+   event(type,'needs_review',type==='unknown-error'?'Needs review from you':'Worker stopped: browser process restarted before submission.');
+   if(type!=='no-closure')event(type,'handoff_closed');
+   if(type!=='no-schedule')event(type,'automatic_recovery_scheduled');
+   if(type!=='no-requeue')event(type,'automatic_preparation_recovery');
+   if(type==='handoff')event(type,'handoff');
+   if(type==='human')event(type,'human_assistance');
+   if(type==='answer')event(type,'answer_saved');
+   if(type!=='late-recovery')event(type,'automatic_submission');
+   if(type==='two-intents')event(type,'automatic_submission');
+   receipt(type);
+  }
+  // Two distinct requisitions with the same title at the same employer must both
+  // survive deduplication, even when an older historical job has that title.
+  for(const [id,num] of [['new-first',941],['new-second',942]]){
+   job(id,num);db.prepare("UPDATE jobs SET title='First role' WHERE id=?").run(id);
+   discover(id);automatic(id);receipt(id);
+  }
+  const rows=campaignAttribution(db,'u').receipts;
+  for(const row of rows){
+   const expected=['full','new-first','new-second'].includes(row.jobId)?'independent':['human','answer'].includes(row.jobId)?'assisted':'unknown';
+   assert.equal(row.category,expected,row.jobId);
+   if(expected==='assisted')assert.equal(row.assistanceActor,'unspecified');
+  }
+  assert.equal(rows.length,types.length+2);
+ }finally{db.close();}
 });
